@@ -1231,6 +1231,15 @@ def test_dialog_refs_read_tool_and_value_names_outside_fenced_code():
     assert dialog_refs(texts, '$') == ['df']
 
 
+def test_dialog_refs_skip_names_that_would_break_the_probe():
+    "A keyword made the probe a SyntaxError, so one `&`import`` lost every mark in the prompt."
+    from leela.blocks.nb.nb import dialog_refs
+    t = ['&`[import, add, class, None, match, type, _, _lee_o, f' + 'x' * 64 + ']` $`for` $`df`', 'see\n```\n&`open_fence`']
+    assert dialog_refs(t, '&') == ['add', 'match', 'type', '_']
+    assert dialog_refs(t, '$') == ['df']
+    assert dialog_refs(['&`fｏo` &`ok`'], '&') == ['ok'], 'a tool name is ASCII'
+
+
 def test_a_kernel_tool_keeps_the_functions_signature_and_is_gated_like_run_python():
     "A positional-only parameter goes by position, and a default the schema cannot hold stays the kernel's."
     from leela.blocks.agent.ai import kernel_tool
@@ -1248,6 +1257,37 @@ def test_a_kernel_tool_keeps_the_functions_signature_and_is_gated_like_run_pytho
     assert fn['parameters']['properties']['n']['type'] == 'integer'
     assert t(src='a.csv', n=2, when=None) == 'ok' and h.got == ('fetch', ['a.csv'], {'n': 2})
     assert is_write(t) and t.small
+    assert t.summary({'src': 'a.csv', 'n': 2}) == "Call fetch(src='a.csv', n=2)", 'a number shows as a number'
+
+
+def test_a_kernel_tool_passes_positional_only_arguments_in_place():
+    "The positional list closed up over a missing argument, so `c` landed in `b`; a set default reached the schema."
+    from leela.blocks.agent.ai import kernel_tool
+    from urai.msgs import mk_toolspec
+    class Host:
+        def call_kernel_fn(self, name, pos, kw): self.got = (pos, kw); return 'ok'
+    h = Host()
+    info = {'doc': '', 'params': [['a', 'POSITIONAL_ONLY', 'int', None], ['b', 'POSITIONAL_ONLY', 'int', '1'], ['c', 'POSITIONAL_ONLY', 'int', '2'],
+                                  ['d', 'POSITIONAL_ONLY', '', 'object()'], ['e', 'POSITIONAL_ONLY', '', None], ['s', 'KEYWORD_ONLY', '', '{1, 2}']]}
+    t = kernel_tool(h, 'f', info)
+    assert mk_toolspec(t)['function']['parameters']['properties']['s'].get('default') is None, 'a set stays the kernel\'s own default'
+    t(a=1, c=5); assert h.got == ([1, 1, 5], {}), h.got
+    assert 'by position' in t(a=1, e=9) and 'd' in t(a=1, e=9), 'an opaque default cannot fill a gap'
+    assert 'by position' in t(c=3), 'nor can a required one'
+
+
+def test_a_kernel_call_survives_shadowed_names_and_nan(tmp_path):
+    "`nan` was a NameError in the kernel, and the call used the user's `json`, `str` and `print`."
+    from leela.blocks.agent.ai import WorkspaceHost
+    class H(WorkspaceHost):
+        def __init__(self): pass
+        def _run(self, code, scope): self.code = code; return ''
+    h = H(); h.call_kernel_fn('f', [float('nan')], {'name': 'résumé.pdf'})
+    seen, ns = [], {'json': 'shadow', 'str': int, 'print': None, 'f': lambda x, name: [x, name]}
+    import builtins, contextlib, io
+    with contextlib.redirect_stdout(buf := io.StringIO()): exec(h.code, ns)
+    assert buf.getvalue() == "[nan, 'résumé.pdf']\n" and 'résumé.pdf' in h.code
+    assert set(ns) - {'__builtins__'} == {'json', 'str', 'print', 'f'}, 'the call binds no name'
 
 
 def test_a_prompt_cell_lends_notebook_functions_as_tools_and_values_as_context(tmp_path):
@@ -1259,23 +1299,27 @@ def test_a_prompt_cell_lends_notebook_functions_as_tools_and_values_as_context(t
         await ws.opened()
         k = await ws.runtime()
         await k.execute('def add(a: int, b: int = 2):\n    "Add two numbers."\n    print("adding")\n    return a + b\n'
-                        'def run_python(): pass\nsecret = {"k": 41}\nlimit = 3')
+                        'def run_python(): pass\nsecret = {"k": 41}\nlimit = 3\ntype = "shadow"\njson = [1]\n'
+                        'class Bad:\n    def __repr__(self): raise ValueError("no repr")\nbad = Bad()')
         be = install(ws, [Step(tool=('add', {'a': 3, 'b': 4})), Step(text='seven')], token_delay=0)
         a = ws.inline_ai
         a._backends[(SPEC.backend, SPEC.model_id)] = be
         nb = Notebook([Cell(source='Tools: &`add`', cell_type='markdown'),
-                       Cell(source='Use it on $`secret` and $`gone`, with &`[nope, run_python, limit]`', cell_type='prompt')])
+                       Cell(source='Use it on $`secret`, $`json`, $`bad` and $`gone`, with &`[nope, run_python, limit, print, import]`', cell_type='prompt')])
         loop = asyncio.get_running_loop()
         chunks = await loop.run_in_executor(None, lambda: list(ws.ask_cell_stream(nb, 1)))
         reply = nb[1].reply
         assert chunks[0].startswith('> ') and reply.startswith(chunks[0]), 'the note streams first and is saved'
         for said in ('`nope` is not defined in the kernel', '`run_python` is the name of a built-in tool',
-                     '`limit` is not callable', '`gone` is not defined in the kernel'): assert said in reply, reply
+                     '`limit` is not callable', '`gone` is not defined in the kernel', '`print` is a Python built-in'): assert said in reply, reply
+        assert 'import' not in reply.split('\n')[0], 'a keyword is no mark'
         assert 'seven' in reply
         ran = [m['content'] for m in be.hist_ if m['role'] == 'tool']
         assert ran and 'adding' in ran[0] and '7' in ran[0], ran
         sent = str(be.sent[0])
         assert '<variable name="secret" type="dict">' in sent and "{'k': 41}" in sent
+        assert '<variable name="json" type="list">\n[1]' in sent, 'the probe reads the user\'s `json`, not its own'
+        assert '<variable name="bad"' in sent and 'could not be read: ValueError: no repr' in sent, 'one bad repr loses no other mark'
         assert '<notebook-tools>add:' in sent
         names = lambda ts: {getattr(t, '__name__', '') for t in ts}
         assert 'add' not in names(a.tools) and 'add' not in names(be.tools), 'the tool lasts one prompt'

@@ -980,26 +980,34 @@ class WorkspaceHost(CodeHost, NotebookHost, WebHost, BrowserHost, MemoryHost, Wa
     def _unbound(name): return f'no agent variable {name!r}; bind it with run_python first'
     def dialog_probe(self, tools=(), values=()):
         "What the kernel holds for `&` tool names and `$` value names, in one read-only run: `{'tools': {name: info}, 'values': {name: [type, repr]}}`."
-        lines = ['import inspect, json', "_lee = {'tools': {}, 'values': {}}"]
-        for n in tools: lines += [
-            'try:', f'    _lee_f = {n}',
-            f"    if inspect.isclass(_lee_f): _lee['tools']['{n}'] = {{'why': 'is a class, not a function'}}",
-            f"    elif not callable(_lee_f): _lee['tools']['{n}'] = {{'why': 'is not callable'}}",
-            f"    elif inspect.iscoroutinefunction(_lee_f) or inspect.isasyncgenfunction(_lee_f): _lee['tools']['{n}'] = {{'why': 'is async, which a tool call cannot await'}}",
-            f"    else: _lee['tools']['{n}'] = {{'doc': inspect.getdoc(_lee_f) or '', 'params': [[p.name, p.kind.name, "
-            "'' if p.annotation is p.empty else getattr(p.annotation, '__name__', str(p.annotation)), "
-            "None if p.default is p.empty else repr(p.default)] for p in inspect.signature(_lee_f).parameters.values()]}",
-            f"except NameError: _lee['tools']['{n}'] = {{'why': 'is not defined in the kernel: run the cell that defines it'}}",
-            f"except (TypeError, ValueError): _lee['tools']['{n}'] = {{'why': 'has no signature Python can read'}}"]
-        for n in values: lines += [f"try: _lee['values']['{n}'] = [type({n}).__name__, repr({n})[:{MAX_VALUE + 1}]]",
-                                   f"except NameError: _lee['values']['{n}'] = None"]
-        lines.append('print(json.dumps(_lee))')
-        out = self._run('\n'.join(lines), 'isolated')
+        # Inside a function, so the probe binds no user name; builtins come from `builtins`, so a user's `type` or `json` cannot break it.
+        L_ = ['def _lee_probe():', '    import builtins as _lee_b, inspect as _lee_i, json as _lee_j',
+              "    _lee_o = {'tools': {}, 'values': {}}", '    _lee_why = lambda e: f"could not be read: {_lee_b.type(e).__name__}: {e}"[:200]']
+        for n in tools: L_ += [
+            '    try:', f'        _lee_f = {n}',
+            f"        if _lee_i.isclass(_lee_f): _lee_o['tools']['{n}'] = {{'why': 'is a class, not a function'}}",
+            f"        elif _lee_i.isbuiltin(_lee_f) or _lee_b.getattr(_lee_f, '__module__', '') == 'builtins': _lee_o['tools']['{n}'] = {{'why': 'is a Python built-in, not a notebook function'}}",
+            f"        elif not _lee_b.callable(_lee_f): _lee_o['tools']['{n}'] = {{'why': 'is not callable'}}",
+            f"        elif _lee_i.iscoroutinefunction(_lee_f) or _lee_i.isasyncgenfunction(_lee_f): _lee_o['tools']['{n}'] = {{'why': 'is async, which a tool call cannot await'}}",
+            f"        else: _lee_o['tools']['{n}'] = {{'doc': _lee_i.getdoc(_lee_f) or '', 'params': [[p.name, p.kind.name, "
+            "'' if p.annotation is p.empty else _lee_b.getattr(p.annotation, '__name__', _lee_b.str(p.annotation)), "
+            "None if p.default is p.empty else _lee_b.repr(p.default)] for p in _lee_i.signature(_lee_f).parameters.values()]}",
+            f"    except NameError: _lee_o['tools']['{n}'] = {{'why': 'is not defined in the kernel: run the cell that defines it'}}",
+            f"    except (TypeError, ValueError): _lee_o['tools']['{n}'] = {{'why': 'has no signature Python can read'}}",
+            f"    except Exception as e: _lee_o['tools']['{n}'] = {{'why': _lee_why(e)}}"]
+        for n in values: L_ += [f"    try: _lee_o['values']['{n}'] = [_lee_b.type({n}).__name__, _lee_b.repr({n})[:{MAX_VALUE + 1}]]",
+                                f"    except NameError: _lee_o['values']['{n}'] = None",
+                                f"    except Exception as e: _lee_o['values']['{n}'] = ['?', '<' + _lee_why(e) + '>']"]
+        L_ += ['    _lee_b.print(_lee_j.dumps(_lee_o))', '_lee_probe()']
+        out = self._run('\n'.join(L_), 'isolated')
         try: return json.loads(out.strip().splitlines()[-1])
         except (ValueError, IndexError): raise RuntimeError(_1(out, 200)) from None
     def call_kernel_fn(self, name, pos=(), kw=None):
         "Call the user's function `name` in the agent's layer and return what it printed, then its result."
-        return self._run(f'print((lambda v: v if isinstance(v, str) else repr(v))({name}(*{list(pos)!r}, **{dict(kw or {})!r})))', 'overlay')
+        # JSON text, so NaN and every JSON value arrive as sent; one expression, so the overlay binds no name; non-ASCII kept for the privacy gate.
+        args = json.dumps([list(pos), dict(kw or {})], ensure_ascii=False)
+        return self._run(f"(lambda _lee_b, _lee_a: _lee_b.print((lambda v: v if _lee_b.isinstance(v, _lee_b.str) else _lee_b.repr(v))"
+                         f"({name}(*_lee_a[0], **_lee_a[1]))))(__import__('builtins'), __import__('json').loads({args!r}))", 'overlay')
     def terminal_text(self, lines=200):
         terms = self.ws.terms.all()
         if not terms: return 'no terminal is open in the IDE'
@@ -1355,17 +1363,21 @@ def kernel_tool(host, name, info):
         if kind == 'POSITIONAL_ONLY': pos_only.append(n)
         d = P.empty
         if dflt is not None:
-            try: d = ast.literal_eval(dflt)
-            except (ValueError, SyntaxError): d = None; opaque.add(n)   # the kernel keeps its own default
+            try: d = ast.literal_eval(dflt); json.dumps(d)
+            except (ValueError, SyntaxError, TypeError): d = None; opaque.add(n)   # the kernel keeps its own default
         ps.append(P(n, P.KEYWORD_ONLY, annotation=TOOL_TYPES.get(ann, str), default=d))
+    dflts = {p.name: p.default for p in ps}
     def call(**kw):
         kw = {k: v for k, v in kw.items() if not (k in opaque and v is None)}
-        return host.call_kernel_fn(name, [kw.pop(k) for k in pos_only if k in kw], kw)
+        last = max((j for j, k in enumerate(pos_only) if k in kw), default=-1)
+        if gap := [k for k in pos_only[:last] if k not in kw and (k in opaque or dflts[k] is P.empty)]:
+            return f'`{name}` takes {", ".join(gap)} by position before {pos_only[last]}: pass {"it" if len(gap) == 1 else "them"} too'
+        return host.call_kernel_fn(name, [kw.pop(k) if k in kw else dflts[k] for k in pos_only[:last + 1]], kw)
     call.__name__ = call.__qualname__ = name
     call.__doc__ = info.get('doc') or f'Call `{name}` from the notebook.'
     call.__signature__ = inspect.Signature(ps)
     call.__annotations__ = {p.name: p.annotation for p in ps}
-    call.summary = lambda a: f'Call {name}({", ".join(f"{k}={_1(v, 30)!r}" for k, v in a.items())})'
+    call.summary = lambda a: f'Call {name}({", ".join(f"{k}={_1(v, 30)!r}" if isinstance(v, str) else f"{k}={_1(repr(v), 30)}" for k, v in a.items())})'
     call.writes = call.small = call.dialog = True
     return call
 

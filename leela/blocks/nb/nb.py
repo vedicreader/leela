@@ -1,7 +1,7 @@
 "The notebook document: cells, outputs, the .ipynb on disk, and source spans."
 
 from __future__ import annotations
-import ast, asyncio, hashlib, itertools, re, time, uuid
+import ast, asyncio, hashlib, itertools, keyword, re, time, uuid
 from base64 import b64encode
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -85,8 +85,10 @@ def _ancestors(cells, i):
         if 0 < (lv := heading_level(cells[j])) < bound: out.append(j); bound = lv
     return out
 
-FENCED = re.compile(r'^ *(`{3,}|~{3,})[\s\S]*?^ *\1', re.M)
-REF = re.compile(r'([&$])`(\[[^`\]]*\]|[A-Za-z_]\w*)`')
+FENCED = re.compile(r'^ *(`{3,}|~{3,})[\s\S]*?(?:^ *\1|\Z)', re.M)
+REF = re.compile(r'([&$])`(\[[^`\]]*\]|[A-Za-z_][A-Za-z0-9_]*)`')
+#: An ASCII name a tool schema takes, that is no keyword and no name the probe keeps for itself.
+ref_name = lambda n: bool(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,63}', n)) and not keyword.iskeyword(n) and not n.startswith('_lee')
 
 def dialog_refs(texts, sigil):
     "Names marked `sigil`, as `&`f`` or `&`[f, g]``, in `texts` outside fenced code: in order, once each."
@@ -94,7 +96,7 @@ def dialog_refs(texts, sigil):
     for t in texts:
         for s, body in REF.findall(FENCED.sub('', t or '')):
             if s != sigil: continue
-            out += [n for n in (x.strip() for x in body.strip('[]').split(',')) if n.isidentifier() and n not in out]
+            out += [n for n in (x.strip() for x in body.strip('[]').split(',')) if ref_name(n) and n not in out]
     return out
 
 def strip_work_log(text):
