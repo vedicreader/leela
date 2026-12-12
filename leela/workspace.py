@@ -7,14 +7,15 @@ from dataclasses import dataclass
 from fastcore.all import AttrDict, Path, L, atomic_save, first, groupby, ifnone
 
 from . import Dictable, errstr, leela_cfg
+from urai.msgs import mk_toolspec
 from .agent.agent import Completer
-from .blocks.agent.ai import Assistant, at_cell, notebook_approvals
+from .blocks.agent.ai import MAX_VALUE, Assistant, at_cell, kernel_tool, notebook_approvals
 from .blocks.runtime.devserver import DevServers
 from .blocks.fs.fs import MEDIA_TYPES, Sandbox, Unsafe, lang_for, is_media, is_texty
 from .blocks.fs.office import is_office, office_text
 from .blocks.memory.memory import PrivacyBlocked, pii_gate, withheld_why
 from .blocks.runtime.kernels import KernelPool, KernelStartError
-from .blocks.nb.nb import Notebook, media_outputs, read_cells
+from .blocks.nb.nb import Notebook, dialog_refs, media_outputs, read_cells
 from .blocks.research.research import Research
 from .blocks.runs.runs import Run, Runs
 from .blocks.search.search import Search
@@ -309,6 +310,7 @@ class Workspace:
         self.active = 0
         self._untitled = 0
         self._ai = self._inline_ai = self._selection_ai = None
+        self._dialog_lock = threading.Lock()
         self._completer = self._turn_runner = self._threads = None
         from .agent.core import DFLT_SMALL, env as model_env
         self.model = model
@@ -773,6 +775,47 @@ class Workspace:
         if (i := at_cell(nb, c)) < 0: raise ValueError('that cell is no longer in the notebook')
         if not c.is_prompt: raise ValueError(f'cell {i} is a {c.cell_type} cell, not a prompt')
         return c, i
+    @contextmanager
+    def _dialog_turn(self, nb, i, c, a):
+        "Lend prompt `c` the kernel functions it and the notes above it name with `&`, as tools, and the values it names with `$`, for one turn. Yields `(context, note)`."
+        tools = dialog_refs([x.source for x in nb.cells[:i] if x.cell_type in ('markdown', 'prompt')] + [c.source], '&')
+        values = dialog_refs([c.source], '$')
+        if not (tools or values):
+            yield '', ''
+            return
+        added, ctx, why, locked = [], [], [], self._dialog_lock.acquire(blocking=False)
+        try:
+            if not nb.lang.startswith('python'): why.append(f'`&` and `$` read a Python kernel, and this notebook runs {nb.lang}')
+            elif not locked or a.busy: why.append('another prompt is running, so `&` and `$` were not read')
+            else:
+                if tools and 'overlay' not in a.host.scopes: why.append('the agent scope is isolated, so no `&` function was offered'); tools = []
+                try: got = a.host.dialog_probe(tools, values)
+                except Exception as e: got = {}; why.append(f'the kernel did not answer: {errstr(e)}')
+                own = [*a._news_toolset, *a._lesson_toolset, *a._session_toolset, *a._video_toolset, *a.tools]
+                taken = {getattr(t, '__name__', '') for t in own} | {'user_steering', 'submit_result', 'status'}
+                for n in tools:
+                    if (info := got.get('tools', {}).get(n)) is None: continue
+                    if 'why' in info: why.append(f'`{n}` {info["why"]}'); continue
+                    if n in taken or not a._offered(n): why.append(f'`{n}` is the name of a built-in tool'); continue
+                    t = kernel_tool(a.host, n, info)
+                    try: mk_toolspec(t)
+                    except Exception as e: why.append(f'`{n}` has a signature no tool schema can hold: {errstr(e)}'); continue
+                    added.append(t)
+                for n, v in got.get('values', {}).items():
+                    if v is None: why.append(f'`{n}` is not defined in the kernel'); continue
+                    cut = f'\n[cut at {MAX_VALUE} characters]' if len(v[1]) > MAX_VALUE else ''
+                    ctx.append(f'<variable name="{n}" type="{v[0]}">\n{v[1][:MAX_VALUE]}{cut}\n</variable>')
+                if added:
+                    a.registry.tools.extend(added)
+                    a._forget(files=False); a._rebrief()
+                    ctx.insert(0, f'<notebook-tools>{", ".join(t.__name__ for t in added)}: functions the user defined in this notebook, '
+                                  "offered as tools for this prompt. Each call runs in the user's kernel.</notebook-tools>")
+            yield ('\n' + '\n'.join(ctx)) if ctx else '', f'> {"; ".join(why)}.\n\n' if why else ''
+        finally:
+            if added:
+                a.registry.tools[:] = [t for t in a.registry.tools if not any(t is x for x in added)]
+                a._forget(files=False); a._rebrief()
+            if locked: self._dialog_lock.release()
     def ask_cell(self, nb, cell):
         "Answer the prompt `cell` (a Cell, or its index), with the notebook above it as its context."
         c, i = self._asked(nb, cell)
@@ -783,13 +826,14 @@ class Workspace:
         self._approval_target = target = (nb, c)
         started = time.perf_counter()
         try:
-            text = a.ask_with(c.source, context=self._agent_context(nb, i, c.source, a),
-                              screen=screen, image=png, context_path=nb.path)
-            for attempt in range(3):
-                self._land(c.source, a)
-                retry = self._action_retry(c.source, a)
-                if not retry or attempt == 2: break
-                text += '\n\n' + a.ask(retry)
+            with self._dialog_turn(nb, i, c, a) as (lent, note):
+                text = note + a.ask_with(c.source, context=self._agent_context(nb, i, c.source, a) + lent,
+                                         screen=screen, image=png, context_path=nb.path)
+                for attempt in range(3):
+                    self._land(c.source, a)
+                    retry = self._action_retry(c.source, a)
+                    if not retry or attempt == 2: break
+                    text += '\n\n' + a.ask(retry)
         finally:
             if self._approval_target is target: self._approval_target = None
             c.execution_ms = (time.perf_counter() - started) * 1000
@@ -959,21 +1003,25 @@ class Workspace:
         self._approval_target = target = (nb, c)
         started = time.perf_counter()
         try:
-            context = self._agent_context(nb, i, c.source, a)
-            prompts = [a.stream_with(c.source, context=context, screen=screen, image=png,
-                                     context_path=nb.path)]
-            for attempt in range(3):
-                for chunk in prompts[-1]:
-                    c.reply += chunk
-                    c.calls = a.activity.rows(mark=a.activity._mark)
-                    yield chunk
-                self._land(c.source, a)
-                retry = self._action_retry(c.source, a)
-                if not retry or attempt == 2: break
-                sep = '\n\n'
-                c.reply += sep
-                yield sep
-                prompts.append(a.stream(retry))
+            with self._dialog_turn(nb, i, c, a) as (lent, note):
+                if note:
+                    c.reply += note
+                    yield note
+                context = self._agent_context(nb, i, c.source, a) + lent
+                prompts = [a.stream_with(c.source, context=context, screen=screen, image=png,
+                                         context_path=nb.path)]
+                for attempt in range(3):
+                    for chunk in prompts[-1]:
+                        c.reply += chunk
+                        c.calls = a.activity.rows(mark=a.activity._mark)
+                        yield chunk
+                    self._land(c.source, a)
+                    retry = self._action_retry(c.source, a)
+                    if not retry or attempt == 2: break
+                    sep = '\n\n'
+                    c.reply += sep
+                    yield sep
+                    prompts.append(a.stream(retry))
         finally:
             if self._approval_target is target: self._approval_target = None
             c.execution_ms = (time.perf_counter() - started) * 1000
