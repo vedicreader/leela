@@ -98,6 +98,19 @@ Compaction shows in the timeline. A turn can fork from any revision. A prompt ce
 
 Leela chooses no provider for you. When the agent's model cannot run, the agent pane lists the providers that it can use (OpenAI, Azure OpenAI, AWS Bedrock, Anthropic, Gemini, OpenRouter, Claude Code, Codex, a local model) and what each one needs. **+ model** adds one. See [integration.md](integration.md#providers-azure-openai-and-aws-bedrock).
 
+### Prompt cells
+
+A prompt cell asks the agent a question, with every cell above it as context. ⌥⇧M (Alt+Shift+M) cycles a cell through code, markdown and prompt. The answer saves in the cell.
+
+Two marks build a prompt from the kernel, as in solveit:
+
+- `&`name`` offers the notebook function `name` to the agent as a tool for this one prompt. `&`[read_rows, plot_rows]`` offers several. A mark in a markdown or prompt cell above the prompt counts too.
+- `$`name`` puts the value of `name` into the prompt, as its `repr` cut at 4000 characters.
+
+A tool call runs the function in the agent's layer over your kernel. It is gated like `run_python`, so each mode stops for it where it stops for code the agent runs. The tool has the function's name, parameters and docstring. A parameter with no `int`, `float`, `bool`, `list` or `dict` annotation takes a string. A default the tool schema cannot hold stays the function's own. `*args` and `**kwargs` are left out. A call that takes more than 30 seconds returns "kernel inspector did not answer", and the function keeps running.
+
+A mark that cannot be used is said in a quoted line at the top of the answer. The line names the reason: the name is not defined, it is not callable, it is a class, it is async, or it has the name of a built-in tool. `&` and `$` read a Python kernel only. Marks inside fenced code are ignored. With the agent scope set to isolated, no `&` function is offered.
+
 ### Lessons from abhyasa
 
 Learn a topic step by step from [abhyasa](https://github.com/vedicreader/abhyasa) lessons, with exercises that the agent checks. In abhyasa, Open in Leela on a step sends a `/learn` link to Leela. A link with `go=1` opens the notebook at once, at the cell of its section. Other links show the step page, and **Open as a lesson** opens it.

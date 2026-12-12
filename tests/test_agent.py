@@ -1222,3 +1222,67 @@ def test_own_python_is_shalyas_tool_and_run_python_points_at_it(tmp_path):
     assert 'own_python' in host.run_python('import kosha')
     host._run = lambda code, scope: "ModuleNotFoundError: No module named 'pandas'"
     assert 'own_python' not in host.run_python('import pandas'), "a project's own package gets no such hint"
+
+
+def test_dialog_refs_read_tool_and_value_names_outside_fenced_code():
+    from leela.blocks.nb.nb import dialog_refs
+    texts = ['use &`add` and &`[f, g ,1x]` on $`df`', '```\n&`hidden`\n```\nthen &`add` again']
+    assert dialog_refs(texts, '&') == ['add', 'f', 'g']
+    assert dialog_refs(texts, '$') == ['df']
+
+
+def test_a_kernel_tool_keeps_the_functions_signature_and_is_gated_like_run_python():
+    "A positional-only parameter goes by position, and a default the schema cannot hold stays the kernel's."
+    from leela.blocks.agent.ai import kernel_tool
+    from shalya.core import is_write
+    from urai.msgs import mk_toolspec
+    class Host:
+        def call_kernel_fn(self, name, pos, kw): self.got = (name, pos, kw); return 'ok'
+    h = Host()
+    info = {'doc': 'Fetch rows.', 'params': [['src', 'POSITIONAL_ONLY', 'str', None], ['n', 'POSITIONAL_OR_KEYWORD', 'int', '5'],
+                                            ['when', 'KEYWORD_ONLY', 'datetime', 'datetime.now()'], ['kw', 'VAR_KEYWORD', '', None]]}
+    t = kernel_tool(h, 'fetch', info)
+    fn = mk_toolspec(t)['function']
+    assert fn['name'] == 'fetch' and fn['description'] == 'Fetch rows.'
+    assert set(fn['parameters']['properties']) == {'src', 'n', 'when'} and fn['parameters']['required'] == ['src']
+    assert fn['parameters']['properties']['n']['type'] == 'integer'
+    assert t(src='a.csv', n=2, when=None) == 'ok' and h.got == ('fetch', ['a.csv'], {'n': 2})
+    assert is_write(t) and t.small
+
+
+def test_a_prompt_cell_lends_notebook_functions_as_tools_and_values_as_context(tmp_path):
+    "Solveit's `&`f`` and `$`x``: the function runs in the user's kernel for this one prompt, then is gone."
+    from leela.blocks.nb.nb import Cell, Notebook
+    from tests.fakemodel import SPEC, Step, install
+    ws = Workspace(roots=[tmp_path], port=8943, approvals='auto')
+    async def go():
+        await ws.opened()
+        k = await ws.runtime()
+        await k.execute('def add(a: int, b: int = 2):\n    "Add two numbers."\n    print("adding")\n    return a + b\n'
+                        'def run_python(): pass\nsecret = {"k": 41}\nlimit = 3')
+        be = install(ws, [Step(tool=('add', {'a': 3, 'b': 4})), Step(text='seven')], token_delay=0)
+        a = ws.inline_ai
+        a._backends[(SPEC.backend, SPEC.model_id)] = be
+        nb = Notebook([Cell(source='Tools: &`add`', cell_type='markdown'),
+                       Cell(source='Use it on $`secret` and $`gone`, with &`[nope, run_python, limit]`', cell_type='prompt')])
+        loop = asyncio.get_running_loop()
+        chunks = await loop.run_in_executor(None, lambda: list(ws.ask_cell_stream(nb, 1)))
+        reply = nb[1].reply
+        assert chunks[0].startswith('> ') and reply.startswith(chunks[0]), 'the note streams first and is saved'
+        for said in ('`nope` is not defined in the kernel', '`run_python` is the name of a built-in tool',
+                     '`limit` is not callable', '`gone` is not defined in the kernel'): assert said in reply, reply
+        assert 'seven' in reply
+        ran = [m['content'] for m in be.hist_ if m['role'] == 'tool']
+        assert ran and 'adding' in ran[0] and '7' in ran[0], ran
+        sent = str(be.sent[0])
+        assert '<variable name="secret" type="dict">' in sent and "{'k': 41}" in sent
+        assert '<notebook-tools>add:' in sent
+        names = lambda ts: {getattr(t, '__name__', '') for t in ts}
+        assert 'add' not in names(a.tools) and 'add' not in names(be.tools), 'the tool lasts one prompt'
+        be.hist_.clear()
+        c = await loop.run_in_executor(None, lambda: ws.ask_cell(nb, 1))
+        assert c.reply.startswith('> ') and 'seven' in c.reply, 'the blocking route lends the same'
+        assert any('7' in m['content'] for m in be.hist_ if m['role'] == 'tool')
+        assert 'add' not in names(a.tools)
+        await ws.shutdown()
+    asyncio.run(go())

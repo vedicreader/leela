@@ -85,6 +85,18 @@ def _ancestors(cells, i):
         if 0 < (lv := heading_level(cells[j])) < bound: out.append(j); bound = lv
     return out
 
+FENCED = re.compile(r'^ *(`{3,}|~{3,})[\s\S]*?^ *\1', re.M)
+REF = re.compile(r'([&$])`(\[[^`\]]*\]|[A-Za-z_]\w*)`')
+
+def dialog_refs(texts, sigil):
+    "Names marked `sigil`, as `&`f`` or `&`[f, g]``, in `texts` outside fenced code: in order, once each."
+    out = []
+    for t in texts:
+        for s, body in REF.findall(FENCED.sub('', t or '')):
+            if s != sigil: continue
+            out += [n for n in (x.strip() for x in body.strip('[]').split(',')) if n.isidentifier() and n not in out]
+    return out
+
 def strip_work_log(text):
     "A reply without the `turn_md` fold `cell.calls` already holds. Mirrors `stripWorkLog`, `leela/static/js/core.js`."
     return WORK_LOG.sub('', str(text or '')).rstrip()

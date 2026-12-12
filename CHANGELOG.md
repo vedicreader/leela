@@ -2,6 +2,15 @@
 
 <!-- do not remove -->
 
+## Unreleased
+
+Build tools in a notebook and hand them to the agent, as in solveit.
+
+- In a prompt cell, `&`name`` offers the notebook function `name` to the agent as a tool for that prompt. `&`[f, g]`` offers several. A mark in a markdown or prompt cell above the prompt counts too.
+- A tool call runs the function in the agent's layer over the kernel. It is gated like `run_python`. The tool is gone when the prompt ends.
+- `$`name`` puts the `repr` of `name` into the prompt, cut at 4000 characters.
+- A mark that cannot be used is named, with its reason, in a quoted line at the top of the answer.
+
 ## 1.2.8
 
 Escape with a completion list open keeps you in the cell.

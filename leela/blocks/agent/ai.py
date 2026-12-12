@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from ..runtime.kernels import NoVenv, python_for, venv_env
-import asyncio, functools, inspect, json, os, re, threading
+import ast, asyncio, functools, inspect, json, os, re, threading
 from fnmatch import fnmatch
 from fastcore.all import AttrDict, L, Path, delegates, first
 from ... import errstr, leela_cfg
@@ -978,6 +978,28 @@ class WorkspaceHost(CodeHost, NotebookHost, WebHost, BrowserHost, MemoryHost, Wa
         return f'{name} is now in the user\'s namespace'
     @staticmethod
     def _unbound(name): return f'no agent variable {name!r}; bind it with run_python first'
+    def dialog_probe(self, tools=(), values=()):
+        "What the kernel holds for `&` tool names and `$` value names, in one read-only run: `{'tools': {name: info}, 'values': {name: [type, repr]}}`."
+        lines = ['import inspect, json', "_lee = {'tools': {}, 'values': {}}"]
+        for n in tools: lines += [
+            'try:', f'    _lee_f = {n}',
+            f"    if inspect.isclass(_lee_f): _lee['tools']['{n}'] = {{'why': 'is a class, not a function'}}",
+            f"    elif not callable(_lee_f): _lee['tools']['{n}'] = {{'why': 'is not callable'}}",
+            f"    elif inspect.iscoroutinefunction(_lee_f) or inspect.isasyncgenfunction(_lee_f): _lee['tools']['{n}'] = {{'why': 'is async, which a tool call cannot await'}}",
+            f"    else: _lee['tools']['{n}'] = {{'doc': inspect.getdoc(_lee_f) or '', 'params': [[p.name, p.kind.name, "
+            "'' if p.annotation is p.empty else getattr(p.annotation, '__name__', str(p.annotation)), "
+            "None if p.default is p.empty else repr(p.default)] for p in inspect.signature(_lee_f).parameters.values()]}",
+            f"except NameError: _lee['tools']['{n}'] = {{'why': 'is not defined in the kernel: run the cell that defines it'}}",
+            f"except (TypeError, ValueError): _lee['tools']['{n}'] = {{'why': 'has no signature Python can read'}}"]
+        for n in values: lines += [f"try: _lee['values']['{n}'] = [type({n}).__name__, repr({n})[:{MAX_VALUE + 1}]]",
+                                   f"except NameError: _lee['values']['{n}'] = None"]
+        lines.append('print(json.dumps(_lee))')
+        out = self._run('\n'.join(lines), 'isolated')
+        try: return json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError): raise RuntimeError(_1(out, 200)) from None
+    def call_kernel_fn(self, name, pos=(), kw=None):
+        "Call the user's function `name` in the agent's layer and return what it printed, then its result."
+        return self._run(f'print((lambda v: v if isinstance(v, str) else repr(v))({name}(*{list(pos)!r}, **{dict(kw or {})!r})))', 'overlay')
     def terminal_text(self, lines=200):
         terms = self.ws.terms.all()
         if not terms: return 'no terminal is open in the IDE'
@@ -1321,6 +1343,31 @@ def _n_approvals(nb, i):
     return n
 
 FRESH_HINT = 'Start a new conversation with + at the top of the agent panel; this one stays in the agent history.'   #: what a turn too large for any window says in Leela
+
+MAX_VALUE = 4000   #: characters of a `$` value's repr a prompt carries
+TOOL_TYPES = {t.__name__: t for t in (str, int, float, bool, list, dict)}
+
+def kernel_tool(host, name, info):
+    "A tool, gated like `run_python`, that calls the user's kernel function `name` as the probe's `info` describes it."
+    P, ps, opaque, pos_only = inspect.Parameter, [], set(), []
+    for n, kind, ann, dflt in info['params']:
+        if kind in ('VAR_POSITIONAL', 'VAR_KEYWORD'): continue
+        if kind == 'POSITIONAL_ONLY': pos_only.append(n)
+        d = P.empty
+        if dflt is not None:
+            try: d = ast.literal_eval(dflt)
+            except (ValueError, SyntaxError): d = None; opaque.add(n)   # the kernel keeps its own default
+        ps.append(P(n, P.KEYWORD_ONLY, annotation=TOOL_TYPES.get(ann, str), default=d))
+    def call(**kw):
+        kw = {k: v for k, v in kw.items() if not (k in opaque and v is None)}
+        return host.call_kernel_fn(name, [kw.pop(k) for k in pos_only if k in kw], kw)
+    call.__name__ = call.__qualname__ = name
+    call.__doc__ = info.get('doc') or f'Call `{name}` from the notebook.'
+    call.__signature__ = inspect.Signature(ps)
+    call.__annotations__ = {p.name: p.annotation for p in ps}
+    call.summary = lambda a: f'Call {name}({", ".join(f"{k}={_1(v, 30)!r}" for k, v in a.items())})'
+    call.writes = call.small = call.dialog = True
+    return call
 
 class Assistant(Agent):
     "The IDE's agent, built over a `Workspace`."
