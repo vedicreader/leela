@@ -1971,6 +1971,15 @@ audio.lee-media { width: min(100%, 560px); }
 .lee-rk-err { margin: .25em 0; color: var(--lee-fg3); font-size: .85em; }
 .lee-out.lee-out-media { max-height: none; overflow: visible; }
 .lee-out-media > img { display: block; max-width: 100%; height: auto; }
+.lee-out-poppable { position: relative; }
+.lee-out-pop {
+  position: absolute; top: 4px; right: 4px; z-index: 1; padding: 0 6px; border: 1px solid var(--lee-border);
+  border-radius: 4px; background: var(--lee-bg2); color: var(--lee-fg3); cursor: pointer; font: 12px/1.6 var(--lee-mono); opacity: 0;
+}
+.lee-out-poppable:hover > .lee-out-pop, .lee-out-pop:focus-visible { opacity: 1; }
+.lee-out-pop:hover { color: var(--lee-fg); background: var(--lee-bg3); }
+.lee-app-bar { display: flex; align-items: center; gap: 6px; padding: 2px 0 4px; white-space: nowrap; }
+.lee-app-bar > code { overflow: hidden; text-overflow: ellipsis; color: var(--lee-fg3); font-size: 11px; }
 .lee-output-fold {
   display: block; margin: 7px 0 2px; padding: 3px 8px; border: 1px solid var(--lee-border);
   border-radius: 4px; background: var(--lee-bg2); color: var(--lee-aqua); cursor: pointer;

@@ -14,6 +14,7 @@ __all__ = ['WorkspaceSite', 'WorkspaceHub', 'LoopbackHostGuard', 'learn_navigati
 
 LOOPBACK = ('127.0.0.1', 'localhost', '::1')
 SAFE_METHODS = ('GET', 'HEAD', 'OPTIONS')
+FRAME_DESTS = ('iframe', 'frame', 'embed', 'object')
 GRANT_SECS, DECLINE_SECS, YES_SECS = 60, 600, 10
 #: Where a running Leela is asked for another workspace. On the hub, which the new site joins, not on any one workspace.
 OPEN_PATH = '/hub/open'
@@ -321,6 +322,8 @@ class LoopbackHostGuard:
                     grant = self._learn_returns.pop(token.value, None)
                 returning = bool(grant and grant[0] == authority and grant[1] > time.monotonic())
         browser_ok = site in ('', 'same-origin', 'none') or learn_navigation(scope, headers) or returning or (site == 'same-site' and sibling_site(headers))
+        # an app frame in an output has its own origin and scripts; a redirect from it must not frame Leela
+        if headers.get(b'sec-fetch-dest', b'').decode().lower() in FRAME_DESTS and site not in ('', 'same-origin'): browser_ok = False
         if not (allowed and origin_ok and browser_ok): return await _refuse(scope, send, 'invalid Host header')
         # as abhyasa's `LocalOnly`: a change, or a socket, from a page on another port is another site's
         changes = scope.get('type') == 'websocket' or scope.get('method', 'GET') not in SAFE_METHODS

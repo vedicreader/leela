@@ -3638,11 +3638,93 @@ function outputTone(o) {
 }
 const PLOTLY_JS = 'https://cdn.plot.ly/plotly-4.1.1.min.js';
 const PLOTLY_MIME = 'application/vnd.plotly.v1+json';
-function sandboxFrame(d, srcdoc, height) {
+//: Sent from an HTML frame as its content grows or shrinks; plotly sizes itself and gets none.
+const FRAME_SIZE = '<script>new ResizeObserver(()=>parent.postMessage({leeFrameH:Math.ceil(document.documentElement.getBoundingClientRect().height)},"*")).observe(document.documentElement)<\/script>';
+function sandboxFrame(d, srcdoc, height, sized = false) {
   const f = document.createElement('iframe'); f.className = 'lee-out-frame';
-  f.setAttribute('sandbox', 'allow-scripts'); f.srcdoc = srcdoc;
+  f.setAttribute('sandbox', 'allow-scripts'); f.srcdoc = sized ? srcdoc + FRAME_SIZE : srcdoc;
+  if (sized) f.dataset.sized = 'leeFrameH';
   f.style.cssText = `width:100%;height:${height}px;border:0;resize:vertical;overflow:auto;display:block`;
   d.classList.add('lee-out-media'); d.appendChild(f); return d;
+}
+//: A frame takes the height its own page reports, until the person drags it to another.
+window.addEventListener('message', e => {
+  const f = $$('iframe[data-sized]').find(x => x.contentWindow === e.source); if (!f) return;
+  const h = Number(e.data?.[f.dataset.sized]);
+  if (!Number.isFinite(h) || h <= 0 || (f.dataset.h && parseFloat(f.style.height) !== +f.dataset.h)) return;
+  const px = Math.round(Math.min(1600, Math.max(40, h)));
+  f.dataset.h = px; f.style.height = px + 'px';
+});
+const loopHost = h => /^(localhost|127\.\d+\.\d+\.\d+|::1|0\.0\.0\.0)$|\.localhost$/.test(String(h).replace(/^\[|\]$/g, '').toLowerCase());
+const portOf = u => u.port || (u.protocol === 'https:' ? '443' : '80');
+const parseHtml = html => { const t = document.createElement('template'); t.innerHTML = html; return t.content; };
+//: `{url, h}` when `html` draws one `<iframe src>` at a web app on this computer that is not Leela, as `IFrame` and FastHTML's `HTMX()` send; else null.
+function appSrc(html) {
+  if (!loopHost(location.hostname)) return null;
+  const root = parseHtml(html), els = [...root.querySelectorAll('*')].filter(e => e.localName !== 'script' && e.localName !== 'style'), f = els[0];
+  if (els.length !== 1 || f.localName !== 'iframe' || f.hasAttribute('srcdoc') || [...root.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) return null;
+  let u; try { u = new URL(f.getAttribute('src') || '', location.href); } catch { return null; }
+  if (!/^https?:$/.test(u.protocol) || !loopHost(u.hostname) || u.origin === location.origin || portOf(u) === portOf(location)) return null;
+  u.username = u.password = '';
+  const px = [f.getAttribute('height'), f.style.height].find(v => /^\s*\d+(px)?\s*$/.test(v || ''));
+  return {url: u.href, h: px ? Math.min(1600, Math.max(40, parseInt(px))) : 450};
+}
+//: Whether `html` asks to run: a script, an `on…` handler or an htmx attribute.
+const liveAttr = n => (n = n.toLowerCase(), /^(hx|data-hx)-/.test(n) || (n.startsWith('on') && n in HTMLElement.prototype));
+const richLive = html => [...parseHtml(html).querySelectorAll('*')].some(e => e.localName === 'script' || [...e.attributes].some(a => liveAttr(a.name)));
+const APP_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups';
+const openUrl = url => inDesktopShell() ? openExternal(url) : openTab(url) || status('the browser blocked the window', 'err');
+//: A local web app in its own origin. A saved output waits for a click, so opening a notebook sends nothing to this computer.
+function appFrame(d, app, live) {
+  d.classList.add('lee-out-media', 'lee-out-app');
+  const bar = d.appendChild(Object.assign(document.createElement('div'), {className: 'lee-app-bar'}));
+  const btn = (t, f) => bar.appendChild(Object.assign(document.createElement('button'), {type: 'button', className: 'lee-btn', textContent: t, onclick: f}));
+  bar.append(Object.assign(document.createElement('code'), {textContent: app.url}));
+  let f = null;
+  const load = () => {
+    f?.remove(); f = document.createElement('iframe'); f.className = 'lee-out-frame';
+    f.setAttribute('sandbox', APP_SANDBOX); f.setAttribute('allow', ''); f.referrerPolicy = 'no-referrer'; f.dataset.sized = 'height';
+    f.style.cssText = `width:100%;height:${app.h}px;border:0;resize:vertical;overflow:auto;display:block`;
+    // Readable means Leela's own origin, which this frame must never hold.
+    f.onload = () => { try { if (f.contentWindow.location.href) { f.remove(); status('that app frame led back to Leela, so it was closed', 'err'); } } catch {} };
+    f.src = app.url; d.appendChild(f); go.textContent = 'reload';
+  };
+  const go = btn('load app', load); btn('open in browser', () => openUrl(app.url));
+  if (live) load();
+  return d;
+}
+//: The key a popped-out output keeps across re-runs; none for the side pane or a widget log.
+const popKey = (c, i) => c?.id && typeof i === 'number' ? `${lee.tabKey}\n${c.id}\n${i}` : null;
+//: Draw `src()` in the popped-out window for `key`, opening one when `open`. The window holds only a sandboxed frame Leela made.
+function popOut(key, src, sandbox, open = false) {
+  const pops = lee.popouts ||= new Map();
+  let p = pops.get(key);
+  if (p?.w.closed) pops.delete(key), p = null;
+  if (!p) {
+    if (!open) return;
+    if (inDesktopShell()) return status('pop out needs a browser window, and the desktop app has none', 'err');
+    const name = 'lee-out-' + (crypto.randomUUID?.() || Math.random().toString(36).slice(2));
+    const w = window.open('', name, 'popup,width=960,height=720');
+    if (!w) return status('the browser blocked the window', 'err');
+    let blank = false; try { blank = w.location.href === 'about:blank' && !w.document.body?.childElementCount; } catch {}
+    if (!blank) return status('pop out found a window that is not its own', 'err');
+    w.document.title = 'Leela output'; w.document.body.style.margin = '0';
+    const f = w.document.createElement('iframe'); f.setAttribute('sandbox', sandbox); w.document.body.appendChild(f);
+    f.style.cssText = 'border:0;width:100vw;height:100vh;display:block';
+    pops.set(key, p = {w, f});
+  }
+  const srcdoc = src();
+  if (p.f.getAttribute('sandbox') !== sandbox) p.f.setAttribute('sandbox', sandbox);
+  if (p.f.srcdoc !== srcdoc) p.f.srcdoc = srcdoc;
+  if (open) p.w.focus();
+}
+//: A button on output `d` that pops it out, and a popped-out window for the same output kept up to date.
+function popButton(d, key, src, sandbox) {
+  if (!key) return d;
+  popOut(key, src, sandbox);
+  const b = Object.assign(document.createElement('button'), {type: 'button', className: 'lee-out-pop', textContent: '⧉', title: 'pop out to its own window'});
+  b.setAttribute('aria-label', 'pop out output'); b.onclick = () => popOut(key, src, sandbox, true);
+  d.classList.add('lee-out-poppable'); d.prepend(b); return d;
 }
 function plotlyFrame(d, fig) {
   const json = JSON.stringify({data: fig.data || [], layout: fig.layout || {}, config: fig.config || {}}).replace(/</g, '\\u003c');
@@ -3762,7 +3844,12 @@ function outputEl(o, c = null, i = 0) {
   // fastprogress ends a progress bar with `HTML('')`, and testing the string sent that output down
   // to its `text/plain`, which for any rich object is the placeholder `<... object>` repr.
   const html = mimeText(data['text/html']), svgText = mimeText(data['image/svg+xml']), rich = html ?? svgText;
-  if (html != null && /<script[\s/>]/i.test(html)) return sandboxFrame(d, html, 450);
+  const key = popKey(c, i), small = html != null && html.length <= MAX_OUTPUT_CHARS;
+  const app = small && appSrc(html);
+  if (app) return appFrame(d, app, Boolean(c?.running || c?.fresh));
+  const framed = () => popButton(sandboxFrame(d, html, 150, true), key, () => html, 'allow-scripts');
+  if (html != null && /<script[\s/>]/i.test(html)) return framed();
+  if (small && richLive(html)) return framed();
   const svg = html == null && svgText != null;
   if (svg) d.classList.add('lee-out-media');
   if (rich != null) {
@@ -3777,11 +3864,14 @@ function outputEl(o, c = null, i = 0) {
       if (svg) r.append(Object.assign(document.createElement('style'), {textContent: 'svg{display:block;max-width:100%;height:auto}'}));
       else r.adoptedStyleSheets = [RICH_TABLE_CSS];
       r.append(richHtml(rich));
+      if (!svg) popButton(d, key, () => richString(rich), '');
     };
+    // Large HTML is only parsed on request, so whether it runs is decided then too.
+    const big = () => html != null && richLive(html) ? (d.textContent = '', framed()) : show();
     if (rich.length > MAX_OUTPUT_CHARS) {
       const folded = document.createElement('button'); folded.className = 'lee-output-fold';
       folded.textContent = `render large rich output (${Math.round(rich.length / 1024).toLocaleString()}kb)`;
-      folded.onclick = show; d.appendChild(folded);
+      folded.onclick = big; d.appendChild(folded);
     } else show();
     return d;
   }

@@ -523,6 +523,22 @@ def test_loopback_guard_rejects_dns_rebinding_and_cross_site_browser_requests():
                                 (b'origin', b'http://vruksha.localhost.:5001')]))
     assert called and not absolute, 'a fully qualified loopback name is that name'
 
+def test_loopback_guard_refuses_a_frame_from_another_port(monkeypatch):
+    "An app frame in an output runs with its own origin; a redirect from it to Leela must not land as Leela's page in that frame, even from a sibling workspace port."
+    import leela.hub
+    monkeypatch.setattr(leela.hub, 'sibling_site', lambda headers: True)
+    called = []
+    async def app(scope, receive, send): called.append(scope)
+    def run(site, dest):
+        messages = []
+        async def send(message): messages.append(message)
+        hs = [(b'host', b'127.0.0.1:5001'), (b'sec-fetch-site', site), (b'sec-fetch-dest', dest), (b'sec-fetch-mode', b'navigate')]
+        asyncio.run(LoopbackHostGuard(app)({'type': 'http', 'method': 'GET', 'path': '/', 'headers': hs}, Mock(), send))
+        return messages
+    for dest in (b'iframe', b'frame', b'embed', b'object'):
+        assert run(b'same-site', dest)[0]['status'] == 421 and not called, dest
+    assert not run(b'same-origin', b'iframe') and len(called) == 1, 'Leela frames its own pages: office previews, PDFs'
+
 
 async def _until(q, done, timeout=10):
     "Every event off `q` up to and including the first `done` accepts. `timeout` only bounds a failure."
