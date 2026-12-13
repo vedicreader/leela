@@ -2,14 +2,20 @@
 
 <!-- do not remove -->
 
-## Unreleased
+## 1.2.9
 
-Build tools in a notebook and hand them to the agent, as in solveit.
+Build tools in a notebook and hand them to the agent, as in solveit. Local web apps and interactive HTML draw in notebook outputs.
 
 - In a prompt cell, `&`name`` offers the notebook function `name` to the agent as a tool for that prompt. `&`[f, g]`` offers several. A mark in a markdown or prompt cell above the prompt counts too.
 - A tool call runs the function in the agent's layer over the kernel. It is gated like `run_python`. The tool is gone when the prompt ends.
 - `$`name`` puts the `repr` of `name` into the prompt, cut at 4000 characters.
 - A mark that cannot be used is named, with its reason, in a quoted line at the top of the answer.
+- An output that is one `<iframe>` at a web app on this computer draws as an app frame. `IPython.display.IFrame` and FastHTML's `HTMX()` send this output. The frame has its own origin, no referrer and an empty `allow` list. It never holds Leela's origin. It closes when it reads as Leela's.
+- A saved app output waits for a click. Opening a notebook sends no request to a server on this computer.
+- HTML with an event handler or an htmx attribute draws in the `allow-scripts` sandbox. Before, the sanitiser removed these attributes and showed no sign.
+- An HTML frame takes the height its page reports, from 40 to 1600 pixels, until you drag it.
+- An HTML output has a pop-out button. The pop-out window holds one sandboxed frame. It follows a rerun of the cell.
+- `LoopbackHostGuard` refuses a frame, embed or object request that is not same-origin. A sibling workspace port counts as not same-origin.
 
 ## 1.2.8
 
