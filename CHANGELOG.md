@@ -2,6 +2,17 @@
 
 <!-- do not remove -->
 
+## 1.2.10
+
+Interactive HTML and local web apps draw on presentation slides, sharp at full screen.
+
+- An HTML output with a script, an event handler or an htmx attribute draws on a slide in a sandboxed frame, on the presenter screen and in the audience window. Before, the slide showed it as inert text.
+- The frame loads from `/present/frame/<hash>`, which needs the presentation key. The page has an opaque origin, also when you open its URL directly. It cannot read Leela.
+- An output that is one `<iframe>` at a web app on this computer draws on a slide in the notebook's app sandbox. The app loads when the slide draws.
+- A step through a slide keeps its frames and the state of their pages.
+- A slide frame draws at screen resolution. Before, a frame on a full-screen slide was blurry in the Mac app. A window resize keeps the page and its state.
+- A rerun or a streamed output reloads its frame. The presenter and audience frames are separate pages and do not mirror each other. A local web app frame is not drawn at screen resolution.
+
 ## 1.2.9
 
 Build tools in a notebook and hand them to the agent, as in solveit. Local web apps and interactive HTML draw in notebook outputs.
