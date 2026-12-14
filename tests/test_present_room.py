@@ -5,12 +5,18 @@ import pytest
 from PIL import Image
 from rupaka.spec import demo, gate, is_, readout, slider, validate
 from leela.blocks.fs.fs import Sandbox
-from leela.blocks.nb.show import ROOM_LONG, clean_out, clip_msg, decks, demo_fences, room_spec, slide_html
+from leela.blocks.nb.show import FRAME_MOST, FRAME_SIZE, FRAME_ZOOM, IMG_MOST, ROOM_LONG, clean_out, clip_msg, decks, demo_fences, room_spec, slide_html
 
 KEY = 'ab' * 8
 IMG = re.compile(r'<img\b[^>]*>')
 SRC = re.compile(r'src="([^"]*)"')
 OURS = re.compile(r'^/present/img/([0-9a-f]{64})\?k=' + KEY + '$')
+FRAME = re.compile(r'<iframe src="/present/frame/([0-9a-f]{64})\?k=' + KEY + r'"></iframe>')
+DIRTY = ('<b onclick="x()">ok</b><script>alert(1)</script><img src="https://evil.example/a.png">'
+         '<img src="//evil.example/b.png"><iframe src="/x"></iframe><style>p{color:red}</style><svg><foreignObject><b>svgx</b></foreignObject></svg>'
+         '<a href="jav&#x09;ascript:alert(1)">j1</a><a href="JaVaScRiPt:alert(1)">j2</a><a href="data:text/html,hi">j3</a><img src="data:image/svg+xml;base64,PHN2Zz4=">'
+         '<img src="x" onerror="alert(1)"><p style="x" class="lee-ui">styled</p>')
+def _html(s): return {'output_type': 'display_data', 'data': {'text/html': s, 'text/plain': 'PLAIN'}}
 
 def _img(fmt='PNG', size=(4, 3), colour=(200, 30, 30)):
     b = io.BytesIO(); Image.new('RGB', size, colour).save(b, fmt); return b.getvalue()
@@ -121,10 +127,7 @@ def test_a_cell_attachment_goes_into_the_store_or_is_dropped(monkeypatch):
 def test_clean_out_keeps_text_and_images_only():
     png, jpg, webp = _img(), _img('JPEG'), _img('WEBP')
     outs = [{'output_type': 'stream', 'name': 'stdout', 'text': 'tick 0 \x1b[32mgreen\x1b[0m <b>&\n'},
-            {'output_type': 'display_data', 'data': {'text/html': '<b onclick="x()">ok</b><script>alert(1)</script><img src="https://evil.example/a.png">'
-                '<img src="//evil.example/b.png"><iframe src="/x"></iframe><style>p{color:red}</style><svg><foreignObject><b>svgx</b></foreignObject></svg>'
-                '<a href="jav&#x09;ascript:alert(1)">j1</a><a href="JaVaScRiPt:alert(1)">j2</a><a href="data:text/html,hi">j3</a><img src="data:image/svg+xml;base64,PHN2Zz4=">'
-                '<img src="x" onerror="alert(1)"><p style="x" class="lee-ui">styled</p>'}},
+            {'output_type': 'display_data', 'data': {'text/html': DIRTY}},
             {'output_type': 'display_data', 'data': {'image/png': base64.b64encode(png).decode(), 'text/plain': '<Figure>'}, 'metadata': {'image/png': {'width': 2}}},
             {'output_type': 'execute_result', 'data': {'image/jpeg': base64.b64encode(jpg).decode(), 'text/plain': 'j'}},
             {'output_type': 'display_data', 'data': {'image/webp': base64.b64encode(webp).decode()}},
@@ -137,19 +140,51 @@ def test_clean_out_keeps_text_and_images_only():
             {'output_type': 'error', 'ename': 'ZeroDivisionError', 'evalue': 'division by zero', 'traceback': ['\x1b[31mZeroDivisionError\x1b[0m', 'line 2']}]
     imgs = {}
     room, err = clean_out(outs, KEY, imgs)
-    assert 'tick 0 green &lt;b&gt;&amp;' in room and '<b>ok</b>' in room and 'styled' in room and 'ZeroDivisionError' not in room and '\x1b' not in room
+    assert 'tick 0 green &lt;b&gt;&amp;' in room and 'ZeroDivisionError' not in room and '\x1b' not in room
     assert 'script' not in room and 'onclick' not in room and 'onerror' not in room and 'onload' not in room and 'evil.example' not in room
-    assert 'iframe' not in room and '<style' not in room and 'style=' not in room and '<svg' not in room.lower() and 'svg+xml' not in room and 'svgx' not in room
+    assert len(FRAME.findall(room)) == room.count('<iframe') == 1 and '<style' not in room and 'style=' not in room and '<svg' not in room.lower() and 'svg+xml' not in room and 'svgx' not in room
     assert 'javascript' not in room.lower() and 'data:' not in room
-    assert 'lee-ui' not in room and 'j1' in room and 'href' not in room
+    assert 'lee-ui' not in room and 'href' not in room
     assert 'SVG-FALLBACK' in room and 'WIDGET-FALLBACK' in room and 'JS-FALLBACK' in room and 'PLOT-FALLBACK' in room and 'window.hit' not in room
     assert 'BAD-PNG' in room and 'Figure' not in room and '<strong>md</strong>' in room and room.count('language-rupaka') == 1 and '"answer"' not in room
-    assert sorted(t for t, _ in imgs.values()) == ['image/jpeg', 'image/png', 'image/webp'] and all(OURS.match(x) for x in _srcs(room)) and len(_srcs(room)) == 3
+    assert sorted(t for t, _ in imgs.values()) == ['image/jpeg', 'image/png', 'image/webp', 'text/html'] and all(OURS.match(x) for x in _srcs(room)) and len(_srcs(room)) == 3
     assert 'width="2"' in room
     assert err == {'ename': 'ZeroDivisionError', 'evalue': 'division by zero', 'traceback': ['ZeroDivisionError', 'line 2']}
     assert clean_out(outs[:1], KEY, {})[1] is None
     pres, _ = clean_out(outs[-2:], KEY, {}, room=False)
     assert '"answer"' in pres
+
+def test_html_that_runs_is_a_frame_from_the_store_as_the_notebook_frames_it():
+    for s in (DIRTY, '<b>x</b><script>1</script>', '<button hx-get="/a">go</button>', '<div data-hx-post="/b">p</div>', '<p onmouseover="f()">h</p>'):
+        imgs = {}; room, _ = clean_out([_html(s)], KEY, imgs)
+        m = FRAME.fullmatch(room)
+        assert m and imgs == {'html:' + m[1]: ('text/html', (s + FRAME_SIZE + FRAME_ZOOM).encode())} and m[1] not in imgs, (s, room)
+        assert clean_out([_html(s)], KEY, imgs)[0] == room and len(imgs) == 1, s
+    for s in ('<b>plain</b>', '<iframe src="https://example.com/"></iframe>', '<p onclick="f()">' + 'x' * FRAME_MOST + '</p>'):
+        imgs = {}; room, _ = clean_out([_html(s)], KEY, imgs)
+        assert '<iframe' not in room and 'script' not in room and 'onclick' not in room and not imgs, s
+    assert FRAME.fullmatch(decks([{'items': [{'i': 0}]}], [{'id': 'c', 'cell_type': 'code', 'source': 'x', 'outputs': [_html(DIRTY)]}], '', KEY, 'T', {})[1]['slides'][0]['blocks'][0]['out'])
+
+def test_a_local_web_app_frame_is_drawn_bare_and_no_other_frame_is():
+    apps = {'<iframe src="http://localhost:5001/" width="100%" height="300"></iframe>': '<iframe src="http://localhost:5001/" height="300"></iframe>',
+            '<script>x()</script><iframe src="http://user:pw@127.0.0.1:8000/a?b=1" style="height: 90px" onload="x()"></iframe>': '<iframe src="http://127.0.0.1:8000/a?b=1" height="90"></iframe>',
+            '<iframe src="http://[::1]:9/" height="99999"></iframe>': '<iframe src="http://[::1]:9/" height="1600"></iframe>'}
+    for s, want in apps.items():
+        imgs = {}; assert clean_out([_html(s)], KEY, imgs) == (want, None) and not imgs, s
+    for s in ('<iframe src="/x"></iframe>', '<iframe src="javascript:alert(1)"></iframe>', 'text <iframe src="http://localhost:5001/"></iframe>',
+              '<iframe srcdoc="x" src="http://localhost:1/"></iframe>', '<p>a</p><iframe src="http://localhost:5001/"></iframe>', '<iframe src="http://evil.example:5001/"></iframe>'):
+        assert '<iframe' not in clean_out([_html(s)], KEY, {})[0], s
+
+def test_a_full_store_shows_html_that_runs_cleaned_as_before():
+    full = {f'{i:064x}': ('image/png', b'x') for i in range(IMG_MOST)}
+    room, _ = clean_out([_html(DIRTY)], KEY, full)
+    assert len(full) == IMG_MOST and '<b>ok</b>' in room and 'styled' in room and 'j1' in room, room
+    assert not any(x in room for x in ('script', 'onclick', 'onerror', 'iframe', 'evil.example', 'svgx', 'style=', 'href', 'lee-ui', 'data:')), room
+    assert clean_out([_html(DIRTY)], KEY, None)[0] == room
+
+def test_the_frame_size_script_is_the_notebooks():
+    js = (files('leela')/'blocks'/'nb'/'cells.js').read_text()
+    assert re.search(r"^const FRAME_SIZE = '(.*)';$", js, re.M)[1].replace('<\\/script>', '</script>') == FRAME_SIZE
 
 def test_a_rupaka_output_mounts_the_room_demo_never_its_html_page():
     out = {'output_type': 'display_data', 'data': {'application/vnd.rupaka+json': _spec('o1'), 'text/html': '<p>HTML-PAGE-FALLBACK</p>' + json.dumps(_spec('o1'))}}

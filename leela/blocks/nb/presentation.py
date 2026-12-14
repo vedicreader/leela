@@ -10,10 +10,13 @@ from .show import MOST, MOST_GROUPS, _size, clean_out, clip_msg, decks, error_ht
 __all__ = ['Presentation', 'Drop', 'Room', 'check_start', 'check_move', 'stage_src', 'connect']
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
-       "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+       "frame-src 'self' http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 SHUT = {'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'}
 PAGE = SHUT | {'Content-Security-Policy': CSP, 'Referrer-Policy': 'no-referrer'}
 LONG = {'Cache-Control': 'public, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff'}
+#: An output that runs: an opaque origin even as a top-level page, and what a notebook output frame may load.
+FRAME_CSP = "sandbox allow-scripts; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+FRAME = SHUT | {'Content-Security-Policy': FRAME_CSP, 'Referrer-Policy': 'no-referrer'}
 MOST_CELLS, MOST_SRC, MOST_OUT, MOST_SLIDES, MOST_BODY, EVENTS_MOST = 2000, 1_000_000, 4_000_000, 9999, 32 << 20, 64
 #: an escaped JSON body holds up to 6 bytes for each of the 65536 UTF-16 units a move may have
 MOST_MOVE, KEEPALIVE = 512 << 10, 15
@@ -263,9 +266,16 @@ def connect(app, ctx):
         "One image of the live presentation, by the key first and then by its SHA-256."
         if no := pres.check(req.query_params.get('k'), True): return no
         h = req.path_params.get('h', '')
-        if not re.fullmatch(r'[0-9a-f]{64}', h) or h not in pres.cur['images']: return _no('No such image.', 404)
+        if not re.fullmatch(r'[0-9a-f]{64}', h) or h not in pres.cur['images'] or not pres.cur['images'][h][0].startswith('image/'): return _no('No such image.', 404)
         mime, b = pres.cur['images'][h]
         return Response(b, media_type=mime, headers=SHUT)
+    @rt('/present/frame/{h}', methods=['GET'])
+    async def present_frame(req):
+        "One output of the live presentation that runs, by the key first and then by its SHA-256, in the sandbox `FRAME_CSP` names."
+        if no := pres.check(req.query_params.get('k'), True): return no
+        h = req.path_params.get('h', '')
+        if not re.fullmatch(r'[0-9a-f]{64}', h) or (f := pres.cur['images'].get('html:' + h)) is None: return _no('No such output.', 404)
+        return Response(f[1], media_type=f[0], headers=FRAME)
     @rt('/present/at', methods=['POST'])
     async def present_at(req):
         "Move the place: the slide, the step, blank and the text size in tenths."

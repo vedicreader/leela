@@ -10,6 +10,7 @@ GET /leestatic/listen-worklet.js
 GET /leestatic/three.js
 GET /present/audience
 GET /present/deck
+GET /present/frame/{h}
 GET /present/img/{h}
 GET /present/room
 GET /present/stage.js

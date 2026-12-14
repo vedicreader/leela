@@ -603,7 +603,7 @@ function presentOpen(r, fresh, path) {
   for (const el of p.inert) el.inert = true;
   root.focus({preventScroll: true});
   const m = root.appendChild(Object.assign(document.createElement('div'), {className: 'lee-slide lee-measure'}));
-  const long = p.deck.slides.map((s, i) => slidesDraw(m, p.deck, i, s.groups, {key: p.ak, size: Math.round(p.text*10)}).fits ? 0 : i + 1).filter(Boolean);
+  const long = p.deck.slides.map((s, i) => slidesDraw(m, p.deck, i, s.groups, {key: p.ak, size: Math.round(p.text*10), live: false}).fits ? 0 : i + 1).filter(Boolean);
   m.remove();
   p.draw(); wake();
   if (long.length) presentSay(long.length === 1 ? `Slide ${long[0]} has more than fits. Split it or trim it.` : `Slides ${long.join(', ')} have more than fits. Split them or trim them.`);

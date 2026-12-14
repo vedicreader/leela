@@ -716,8 +716,6 @@ window.addEventListener('message', e => {
   const px = Math.round(Math.min(1600, Math.max(40, h)));
   f.dataset.h = px; f.style.height = px + 'px';
 });
-const loopHost = h => /^(localhost|127\.\d+\.\d+\.\d+|::1|0\.0\.0\.0)$|\.localhost$/.test(String(h).replace(/^\[|\]$/g, '').toLowerCase());
-const portOf = u => u.port || (u.protocol === 'https:' ? '443' : '80');
 const parseHtml = html => { const t = document.createElement('template'); t.innerHTML = html; return t.content; };
 //: `{url, h}` when `html` draws one `<iframe src>` at a web app on this computer that is not Leela, as `IFrame` and FastHTML's `HTMX()` send; else null.
 function appSrc(html) {
@@ -733,7 +731,6 @@ function appSrc(html) {
 //: Whether `html` asks to run: a script, an `on…` handler or an htmx attribute.
 const liveAttr = n => (n = n.toLowerCase(), /^(hx|data-hx)-/.test(n) || (n.startsWith('on') && n in HTMLElement.prototype));
 const richLive = html => [...parseHtml(html).querySelectorAll('*')].some(e => e.localName === 'script' || [...e.attributes].some(a => liveAttr(a.name)));
-const APP_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups';
 const openUrl = url => inDesktopShell() ? openExternal(url) : openTab(url) || status('the browser blocked the window', 'err');
 //: A local web app in its own origin. A saved output waits for a click, so opening a notebook sends nothing to this computer.
 function appFrame(d, app, live) {

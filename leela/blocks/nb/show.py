@@ -2,9 +2,9 @@
 import base64, binascii, hashlib, html, json, re, struct
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit, urlunsplit
 import nh3
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 from fastcore.ansi import strip_ansi
 from fastcore.xtras import fenced
 from rupaka.render import MIME as RUPAKA_MIME
@@ -19,6 +19,15 @@ _RASTER = ('image/png', 'image/jpeg', 'image/gif', 'image/webp')   # IPython's I
 _ROOM_ATTRS = {k: v - {'id', 'title', 'data-id'} for k, v in _HTML_ATTRS.items()}
 _SHOWN = {RUPAKA_MIME, 'text/html', 'text/markdown', 'text/plain', *_RASTER}
 _VOID = frozenset('area base br col embed hr img input link meta source track wbr'.split())
+#: `MAX_OUTPUT_CHARS` of cells.js: longer HTML runs in the notebook only after a click, so a slide shows it cleaned.
+FRAME_MOST = 60000
+#: `FRAME_SIZE` of cells.js: the frame's page reports its height.
+FRAME_SIZE = '<script>new ResizeObserver(()=>parent.postMessage({leeFrameH:Math.ceil(document.documentElement.getBoundingClientRect().height)},"*")).observe(document.documentElement)</script>'
+#: `slidesZoom` of slides.js: a slide frame's page zooms by the slide's scale and confirms it with its zoomed height.
+FRAME_ZOOM = '<script>addEventListener("message",e=>{const z=e.source===parent&&Number(e.data&&e.data.leeZoom);if(!(z>0))return;document.documentElement.style.zoom=z;parent.postMessage({leeZoomed:z,leeFrameH:Math.ceil(document.documentElement.getBoundingClientRect().height)},"*")})</script>'
+_LIVE_ATTR = re.compile(r'(data-)?hx-|on[a-z]+$')
+#: `loopHost` of slides.js
+_LOOP = re.compile(r'(localhost|127\.\d+\.\d+\.\d+|::1|0\.0\.0\.0)$|.*\.localhost$')
 
 def render_md(md):
     "`/markdown/render` with `allow_raw` off: an `{=html}` fence shows as code, then the same mdhtml calls and `clean_html`."
@@ -53,6 +62,8 @@ def _webp(b):
     from IPython.core.display import ImageFormat
     return ImageFormat.webp.shape(b)
 
+def _full(images, n): return len(images) >= IMG_MOST or sum(len(x) for _, x in images.values()) + n > IMG_TOTAL
+
 def put_img(b, images, want=None):
     "Keep raster bytes `b` in `images` under their SHA-256, checked by content and within the limits; the hash, or None when refused."
     if images is None or not b or len(b) > IMG_BYTES: return None
@@ -63,8 +74,36 @@ def put_img(b, images, want=None):
     except Exception: return None
     if not (0 < w <= IMG_SIDE and 0 < h <= IMG_SIDE and w*h <= IMG_PIXELS): return None
     if (sha := hashlib.sha256(b).hexdigest()) in images: return sha
-    if len(images) >= IMG_MOST or sum(len(x) for _, x in images.values()) + len(b) > IMG_TOTAL: return None
+    if _full(images, len(b)): return None
     images[sha] = (f.mime_type, b)
+    return sha
+
+def _tags(soup): return [t for t in soup.find_all(True) if t.name not in ('script', 'style')]
+
+def app_frame(s):
+    "`s` as one bare `<iframe>` at a web app on this computer, as `appSrc` of cells.js finds one, with no credentials in the URL; else None. The browser checks that it is not Leela."
+    soup = BeautifulSoup(s, 'html.parser'); tags = _tags(soup)
+    if len(tags) != 1 or (f := tags[0]).name != 'iframe' or f.has_attr('srcdoc') or any(type(n) is NavigableString and n.strip() for n in soup.contents): return None
+    try: u = urlsplit(str(f.get('src') or '').strip()); host, port = (u.hostname or '').lower(), u.port
+    except ValueError: return None
+    if u.scheme.lower() not in ('http', 'https') or not _LOOP.match(host): return None
+    url = urlunsplit((u.scheme.lower(), (f'[{host}]' if ':' in host else host) + (f':{port}' if port else ''), u.path, u.query, u.fragment))
+    m, st = re.fullmatch(r'\s*(\d+)(px)?\s*', str(f.get('height') or '')), re.search(r'height\s*:\s*(\d+)px', str(f.get('style') or ''))
+    h = int(m[1]) if m else int(st[1]) if st else 450
+    return f'<iframe src="{html.escape(url)}" height="{min(1600, max(40, h))}"></iframe>'
+
+def live_html(s):
+    "Whether `s` runs in the notebook's frame, as `richLive` of cells.js decides: a script, or a handler or htmx attribute within `FRAME_MOST`."
+    if re.search(r'<script[\s/>]', s, re.I): return True
+    return len(s) <= FRAME_MOST and any(_LIVE_ATTR.match(a.lower()) for t in _tags(BeautifulSoup(s, 'html.parser')) for a in t.attrs)
+
+def put_frame(s, images):
+    "Keep runnable HTML `s` with the size and zoom scripts in `images` as `html:SHA`, a key no image hash matches, within the store limits; the hash, or None when refused."
+    b = (s + FRAME_SIZE + FRAME_ZOOM).encode()
+    if images is None or len(b) > IMG_BYTES: return None
+    if (k := 'html:' + (sha := hashlib.sha256(b).hexdigest())) in images: return sha
+    if _full(images, len(b)): return None
+    images[k] = ('text/html', b)
     return sha
 
 def _local(src, base, fs):
@@ -110,7 +149,7 @@ def _text(v): return ''.join(v) if isinstance(v, list) else str(v or '')
 def _pre(t): return f'<pre>{html.escape(strip_ansi(_text(t)), quote=False)}</pre>'
 
 def _one(o, base, key, images, fs, room):
-    "`(html, specs)` of output `o`: its first kind that gives something, as the IDE ranks them; never script, widget, SVG or Plotly."
+    "`(html, specs)` of output `o`: its first kind that gives something, as the IDE ranks them; HTML that runs as a frame from the store, never a widget, SVG or Plotly."
     if o.get('output_type') == 'stream': return _pre(o.get('text')), []
     d, meta = o.get('data') or {}, o.get('metadata') or {}
     if not _SHOWN & set(d): return NOT_SHOWN, []
@@ -124,7 +163,11 @@ def _one(o, base, key, images, fs, room):
         m = meta.get(mime) or {}
         wh = ''.join(f' {k}="{m[k]}"' for k in ('width', 'height') if isinstance(m.get(k), int) and not isinstance(m.get(k), bool))
         return f'<img src="/present/img/{sha}?k={key}"{wh}>', []
-    if 'text/html' in d: return room_html(_text(d['text/html']), base, key, images, fs, room)
+    if 'text/html' in d:
+        s = _text(d['text/html'])
+        if len(s) <= FRAME_MOST and (app := app_frame(s)): return app, []
+        if live_html(s) and (sha := put_frame(s, images)): return f'<iframe src="/present/frame/{sha}?k={key}"></iframe>', []
+        return room_html(s, base, key, images, fs, room)
     if 'text/markdown' in d: return slide_html(_text(d['text/markdown']), base, key, images, fs, room)
     return (_pre(d['text/plain']), []) if 'text/plain' in d else ('', [])
 

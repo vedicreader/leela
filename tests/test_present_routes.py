@@ -12,7 +12,7 @@ from leela.workspace import Workspace
 
 ROOT = Path(__file__).resolve().parents[1]
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
-       "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+       "frame-src 'self' http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 ENDED, BAD_KEY, NEWER = 'This presentation has ended.', 'This presentation link is not valid.', 'A newer presentation started.'
 NOT_OBJECT, NOTHING = 'The request body is not a JSON object.', 'There is nothing to present in this notebook.'
 STAGE = (files('abhyasa.core')/'stage.js').read_bytes()
@@ -184,7 +184,7 @@ def _keyed(c, k, h, gets=True):
     "Each keyed route asked with key `k` (`...` sends none): `(name, response)`. A query string holds only text, so `gets=False` asks the POST routes alone."
     ks = {} if k is ... else dict(k=k)
     if gets:
-        for p in ('/present/audience', '/present/deck', f'/present/img/{h}'): yield p, c.get(p, params=ks)
+        for p in ('/present/audience', '/present/deck', f'/present/img/{h}', f'/present/frame/{h}'): yield p, c.get(p, params=ks)
     for p, b in MUTATIONS: yield p, c.post(p, json={**b, **ks})
 
 def test_every_keyed_route_refuses_cross_site_and_bad_keys(rig):
@@ -196,7 +196,7 @@ def test_every_keyed_route_refuses_cross_site_and_bad_keys(rig):
     assert c.post('/present/at', json=dict(MUTATIONS[0][1], k=k)).status_code == 200 and held(app).cur['at'] != at
     at = dict(cur['at'])
     for hdrs in ({'sec-fetch-site': 'cross-site'}, {'host': 'attacker.example'}, {'origin': 'http://evil.example'}):
-        for p in ('/present/audience', '/present/deck', f'/present/img/{h}'): assert c.get(p, params=dict(k=k), headers=hdrs).status_code == 421, (p, hdrs)
+        for p in ('/present/audience', '/present/deck', f'/present/img/{h}', f'/present/frame/{h}'): assert c.get(p, params=dict(k=k), headers=hdrs).status_code == 421, (p, hdrs)
         for p, b in [('/present/start', body(root))] + MUTATIONS:
             assert c.post(p, json=dict(b, k=k), headers=hdrs).status_code == 421, (p, hdrs)
         assert held(app).cur is cur and cur['key'] == k and cur['at'] == at, hdrs
@@ -246,6 +246,27 @@ def test_images_are_the_live_presentations_by_key_not_by_hash(rig):
         assert (r.status_code, r.json()) == (404, dict(ok=False, error='No such image.')) and _shut(r), x
     r = c.get('/present/img/..%2F..%2Fpic.png', params=dict(k=n))    # a slash is no hash: the route is never reached
     assert r.status_code == 404 and r.content != BLUE
+
+LIVE = {'output_type': 'display_data', 'data': {'text/html': '<b>LIVE-OUT</b><script>document.title = "ran"</script>', 'text/plain': 'PLAIN'}}
+
+def test_an_output_that_runs_is_served_by_key_in_a_sandbox_and_never_as_an_image(rig):
+    c, root, app = rig
+    cells = copy.deepcopy(CELLS); cells[2]['outputs'] = [LIVE]
+    d = start(c, root, cells=cells).json(); k, ak = d['key'], d['ak']
+    out = d['presenter']['slides'][0]['blocks'][1]['out']
+    h = re.fullmatch(r'<iframe src="/present/frame/([0-9a-f]{64})\?k=' + ak + '"></iframe>', out)[1]
+    assert c.get('/present/deck', params=dict(k=ak)).json()['slides'][0]['blocks'][1]['out'] == out and 'LIVE-OUT' not in json.dumps(d)
+    r = c.get(f'/present/frame/{h}', params=dict(k=ak))
+    assert r.status_code == 200 and r.headers['content-type'] == 'text/html; charset=utf-8' and _shut(r) and r.headers['referrer-policy'] == 'no-referrer', r.headers
+    assert r.headers['content-security-policy'].startswith('sandbox allow-scripts;') and "frame-ancestors 'self'" in r.headers['content-security-policy']
+    assert 'LIVE-OUT' in r.text and 'document.title' in r.text and 'leeFrameH' in r.text
+    assert c.get(f'/present/img/{h}', params=dict(k=ak)).status_code == 404 and c.get(f'/present/frame/{_sha(BLUE)}', params=dict(k=ak)).status_code == 404
+    assert c.get(f'/present/frame/{h}', params=dict(k=ak), headers={'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-origin'}).status_code == 200
+    assert c.get(f'/present/frame/{h}', params=dict(k=ak), headers={'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'cross-site'}).status_code == 421
+    r = c.post('/present/out', json=dict(k=k, cell='c2', gen=1, seq=1, done=True, outputs=[{'output_type': 'display_data', 'data': {'text/html': '<i onclick="f()">AGAIN</i>'}}]))
+    h2 = re.fullmatch(r'<iframe src="/present/frame/([0-9a-f]{64})\?k=' + ak + '"></iframe>', r.json()['msg']['html'])[1]
+    assert h2 != h and 'AGAIN' in c.get(f'/present/frame/{h2}', params=dict(k=ak)).text
+    assert c.post('/present/end', json=dict(k=k)).status_code == 200 and c.get(f'/present/frame/{h2}', params=dict(k=ak)).status_code == 410
 
 class _Page(HTMLParser):
     def __init__(self): super().__init__(); self.scripts, self.links, self.body, self.inline = [], [], None, []

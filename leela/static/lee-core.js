@@ -3655,8 +3655,6 @@ window.addEventListener('message', e => {
   const px = Math.round(Math.min(1600, Math.max(40, h)));
   f.dataset.h = px; f.style.height = px + 'px';
 });
-const loopHost = h => /^(localhost|127\.\d+\.\d+\.\d+|::1|0\.0\.0\.0)$|\.localhost$/.test(String(h).replace(/^\[|\]$/g, '').toLowerCase());
-const portOf = u => u.port || (u.protocol === 'https:' ? '443' : '80');
 const parseHtml = html => { const t = document.createElement('template'); t.innerHTML = html; return t.content; };
 //: `{url, h}` when `html` draws one `<iframe src>` at a web app on this computer that is not Leela, as `IFrame` and FastHTML's `HTMX()` send; else null.
 function appSrc(html) {
@@ -3672,7 +3670,6 @@ function appSrc(html) {
 //: Whether `html` asks to run: a script, an `on…` handler or an htmx attribute.
 const liveAttr = n => (n = n.toLowerCase(), /^(hx|data-hx)-/.test(n) || (n.startsWith('on') && n in HTMLElement.prototype));
 const richLive = html => [...parseHtml(html).querySelectorAll('*')].some(e => e.localName === 'script' || [...e.attributes].some(a => liveAttr(a.name)));
-const APP_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups';
 const openUrl = url => inDesktopShell() ? openExternal(url) : openTab(url) || status('the browser blocked the window', 'err');
 //: A local web app in its own origin. A saved output waits for a click, so opening a notebook sends nothing to this computer.
 function appFrame(d, app, live) {
@@ -5319,6 +5316,12 @@ const SLIDES_GONE = new Set('script style svg math iframe object embed template 
 const SLIDES_DATA = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]*$/;
 //: Leela's own class names: a notebook that used them could cover the slide with the blank screen or the IDE's chrome.
 const SLIDES_OURS = /^(lee-|stage-|rk)/;
+//: The start height of a frame for an output that runs, and the most it grows to on a 720px canvas.
+const SLIDES_FRAME_H = [150, 560];
+const loopHost = h => /^(localhost|127\.\d+\.\d+\.\d+|::1|0\.0\.0\.0)$|\.localhost$/.test(String(h).replace(/^\[|\]$/g, '').toLowerCase());
+const portOf = u => u.port || (u.protocol === 'https:' ? '443' : '80');
+//: A web app on this computer in an output frame: its own origin, never Leela's.
+const APP_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups';
 //: The body is 28px; the fit shrinks it to 20px and stops.
 const SLIDES_FLOOR = 20/28;
 //: rupaka's sizes are fixed px for a reading page; on a slide a demo takes the slide's text size and Leela's colours, in both windows.
@@ -5329,15 +5332,54 @@ const SLIDES_RK = `:host{display:block}.rk{font-size:inherit;line-height:1.45;ma
 //: The room copy has no keys to press, no box to type in and no gate button: an explanation shows as text, an empty one not at all.
 const SLIDES_ROOM = `.rk kbd,.rk-gate .acts{display:none}.rk-gate textarea{border:0;padding:0;resize:none;background:none;color:var(--lee-fg);overflow:hidden}.rk-gate textarea.lee-empty{display:none}`;
 
-//: Server HTML as a fragment with only the tags, classes, links and image sources a slide may have; `key` names the images of this presentation.
-function slidesSafe(html, key = '') {
+//: A sandboxed frame at `src` that takes the height its page sends as `sized`; a box of its size when not `live`, so a measure loads nothing.
+//: The page of a `leeFrameH` frame zooms by the slide's scale in a frame that size times larger, shrunk back in a `.lee-slide-zoom` box: WebKit draws a frame at its own size and stretches it with the slide.
+function slidesFrame(src, live, {h = SLIDES_FRAME_H[0], sandbox = 'allow-scripts', sized = 'leeFrameH'} = {}) {
+  const f = document.createElement(live ? 'iframe' : 'div'); f.className = 'lee-slide-frame';
+  f.style.cssText = `display:block;width:100%;height:${h}px;border:0`;
+  if (!live) return f;
+  f.dataset.slideSized = sized; f.setAttribute('sandbox', sandbox); f.setAttribute('allow', ''); f.referrerPolicy = 'no-referrer'; f.src = src;
+  if (sized !== 'leeFrameH') return f;
+  const box = Object.assign(document.createElement('div'), {className: 'lee-slide-zoom'});
+  box.style.cssText = `width:100%;height:${h}px;overflow:hidden`;
+  f.style.transformOrigin = '0 0'; f.onload = () => slidesZoom(f); box.append(f);
+  return box;
+}
+//: Ask the page of frame `f` to zoom by its slide's scale; its answer sizes the frame.
+const slidesZoom = f => f.contentWindow?.postMessage({leeZoom: parseFloat(getComputedStyle(f).getPropertyValue('--slide-scale')) || 1}, '*');
+//: Size frame `f` for a page `h` px high at the zoom `f._k` its page last confirmed, and fit its slide again when that changes.
+function slidesSize(f, h) {
+  const k = f._k || 1, px = Math.round(Math.min(SLIDES_FRAME_H[1], Math.max(40, h / k))), box = f.parentElement?.classList.contains('lee-slide-zoom') ? f.parentElement : f;
+  if (f._sz === `${px}/${k}`) return;
+  f._sz = `${px}/${k}`; box.style.height = px + 'px';
+  if (box !== f) Object.assign(f.style, {width: `${100 * k}%`, height: `${px * k}px`, transform: `scale(${1 / k})`});
+  const c = f.closest('.lee-slide'); if (c) slidesFit(c);
+}
+//: The frame of a web app on this computer that is not Leela, as `appSrc` of cells.js admits one; null for any other `src`.
+function slidesApp(src, h, live) {
+  let u; try { u = new URL(src); } catch { return null; }
+  if (!/^https?:$/.test(u.protocol) || u.username || u.password || !loopHost(u.hostname) || !loopHost(location.hostname) || u.origin === location.origin || portOf(u) === portOf(location)) return null;
+  const f = slidesFrame(u.href, live, {h: Math.min(SLIDES_FRAME_H[1], Math.max(40, parseInt(h) || 450)), sandbox: APP_SANDBOX, sized: 'height'});
+  // Readable means Leela's own origin, which this frame must never hold.
+  if (live) f.onload = () => { try { if (f.contentWindow.location.href) f.remove(); } catch {} };
+  return f;
+}
+
+//: Server HTML as a fragment with only the tags, classes, links, image sources and frames a slide may have; `key` names the images and frames of this presentation.
+function slidesSafe(html, key = '', live = true) {
   const doc = new DOMParser().parseFromString(`<!doctype html><body>${html || ''}</body>`, 'text/html'), out = document.createDocumentFragment();
-  const own = key && /^[0-9a-f]+$/.test(key) ? new RegExp(`^/present/img/[0-9a-f]{64}\\?k=${key}$`) : null;
+  const mine = key && /^[0-9a-f]+$/.test(key), own = mine ? new RegExp(`^/present/img/[0-9a-f]{64}\\?k=${key}$`) : null;
+  const frame = mine ? new RegExp(`^/present/frame/[0-9a-f]{64}\\?k=${key}$`) : null;
   const walk = (from, to) => {
     for (const n of from.childNodes) {
       if (n.nodeType === 3) { to.append(n.textContent); continue; }
       if (n.nodeType !== 1) continue;
       const t = n.localName;
+      if (t === 'iframe') {
+        const src = n.getAttribute('src') || '', f = frame?.test(src) ? slidesFrame(src, live) : slidesApp(src, n.getAttribute('height'), live);
+        if (f) to.append(f);
+        continue;
+      }
       if (SLIDES_GONE.has(t)) continue;
       if (!SLIDES_TAGS.has(t)) { walk(n, to); continue; }
       const el = document.createElement(t), cls = (n.getAttribute('class') || '').split(/\s+/).filter(c => c && !SLIDES_OURS.test(c));
@@ -5368,23 +5410,33 @@ function slidesFit(el) {
 
 /* Draw slide `i` of `deck` at `step` into canvas `el`: a block shows when its fragment group is below `step`; a later one keeps its place, hidden.
    `mount(spec, id)` turns each demo into a host; `math(el)` fills the formulas; `outs` maps a code cell to the room output of its last run, in place of
-   the deck's. Only the body is redrawn, so the laser dot and the blank screen stay. */
-function slidesDraw(el, deck, i, step, {key = '', size = 10, mount = null, math = null, outs = null} = {}) {
-  const s = deck?.slides?.[i], body = document.createElement('div');
-  body.className = 'lee-slide-body';
+   the deck's; `live` false draws no frame. Only the body is redrawn, so the laser dot and the blank screen stay, and only the steps change when the
+   slide and its outputs are the same, so a frame keeps its page. */
+function slidesDraw(el, deck, i, step, {key = '', size = 10, mount = null, math = null, outs = null, live = true} = {}) {
+  const s = deck?.slides?.[i], body = document.createElement('div'), old = el.querySelector(':scope > .lee-slide-body');
+  const out = b => outs && Object.hasOwn(outs, b.cell) ? outs[b.cell] : b.out;
+  const sig = JSON.stringify([i, key, live, (s?.blocks || []).map(b => [b.cell, b.kind, b.html, b.kind === 'code' ? out(b) : null])]);
   el.style.setProperty('--slide-size', size/10);
+  if (old?._sig === sig) {
+    [...old.children].forEach((box, n) => box.classList.toggle('lee-frag-hidden', s.blocks[n].frag >= step));
+    return slidesFit(el);
+  }
+  body.className = 'lee-slide-body'; body._sig = sig;
   for (const b of s?.blocks || []) {
     const box = body.appendChild(document.createElement('div'));
     box.className = `lee-block ${b.kind}${b.frag >= step ? ' lee-frag-hidden' : ''}`; box.dataset.cell = b.cell;
-    box.append(slidesSafe(b.html, key));
-    if (b.kind === 'code') box.appendChild(Object.assign(document.createElement('div'), {className: 'lee-out'})).append(slidesSafe(outs && Object.hasOwn(outs, b.cell) ? outs[b.cell] : b.out, key));
+    box.append(slidesSafe(b.html, key, live));
+    if (b.kind === 'code') {
+      const o = box.appendChild(Object.assign(document.createElement('div'), {className: 'lee-out', _html: out(b)}));
+      o.append(slidesSafe(o._html, key, live));
+    }
     if (!mount) continue;
     [...box.querySelectorAll('pre > code.language-rupaka')].forEach((code, n) => {
       let spec; try { spec = JSON.parse(code.textContent); } catch { return; }
       const host = mount(spec, `${b.cell}:${n}`); if (host) code.parentElement.replaceWith(host);
     });
   }
-  el.querySelector(':scope > .lee-slide-body')?.remove();
+  old?.remove();
   el.prepend(body);
   math?.(body);
   return slidesFit(el);
@@ -5394,9 +5446,17 @@ function slidesDraw(el, deck, i, step, {key = '', size = 10, mount = null, math 
 function slidesOut(el, cell, html, key = '') {
   const box = [...el.querySelectorAll(':scope > .lee-slide-body > .lee-block.code')].find(b => b.dataset.cell === cell)?.querySelector(':scope > .lee-out');
   if (!box) return null;
-  box.replaceChildren(slidesSafe(html, key));
+  if (box._html !== html) { box.replaceChildren(slidesSafe(box._html = html, key)); box.parentElement.parentElement._sig = null; }
   return slidesFit(el);
 }
+//: A slide frame takes the height its page reports, as an output frame does in the notebook, and the zoom its page confirms.
+if (typeof window !== 'undefined') addEventListener('message', e => {
+  const f = [...document.querySelectorAll('iframe.lee-slide-frame')].find(x => x.contentWindow === e.source), h = Number(f && e.data?.[f.dataset.slideSized]);
+  if (!f || !Number.isFinite(h) || h <= 0) return;
+  const z = Number(e.data.leeZoomed);
+  if (f.dataset.slideSized === 'leeFrameH' && Number.isFinite(z) && z > 0) f._k = z;
+  slidesSize(f, h);
+});
 //: Whether output `m` of a run is newer than `old`: a later run `gen`, or a later `seq` of the same run.
 const slidesNewer = (m, old) => !old || m.gen > old.gen || m.gen === old.gen && m.seq > old.seq;
 //: The room output of each code cell in `outs` (`{cell: {html}}`), as `slidesDraw` takes it.
@@ -5426,7 +5486,7 @@ function slidesMount(spec) {
 
 //: Fit the 1280x720 canvas inside `root` at the largest scale that shows all of it.
 function slidesScale(root) {
-  const fit = () => root.style.setProperty('--slide-scale', Math.min(root.clientWidth/1280, root.clientHeight/720) || 1);
+  const fit = () => { root.style.setProperty('--slide-scale', Math.min(root.clientWidth/1280, root.clientHeight/720) || 1); root.querySelectorAll('iframe.lee-slide-frame[data-slide-sized="leeFrameH"]').forEach(slidesZoom); };
   fit(); new ResizeObserver(fit).observe(root);
 }
 
@@ -6157,7 +6217,7 @@ function presentOpen(r, fresh, path) {
   for (const el of p.inert) el.inert = true;
   root.focus({preventScroll: true});
   const m = root.appendChild(Object.assign(document.createElement('div'), {className: 'lee-slide lee-measure'}));
-  const long = p.deck.slides.map((s, i) => slidesDraw(m, p.deck, i, s.groups, {key: p.ak, size: Math.round(p.text*10)}).fits ? 0 : i + 1).filter(Boolean);
+  const long = p.deck.slides.map((s, i) => slidesDraw(m, p.deck, i, s.groups, {key: p.ak, size: Math.round(p.text*10), live: false}).fits ? 0 : i + 1).filter(Boolean);
   m.remove();
   p.draw(); wake();
   if (long.length) presentSay(long.length === 1 ? `Slide ${long[0]} has more than fits. Split it or trim it.` : `Slides ${long.join(', ')} have more than fits. Split them or trim them.`);

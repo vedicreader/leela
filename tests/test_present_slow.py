@@ -4,7 +4,8 @@ import pytest
 
 pytestmark = pytest.mark.slow
 
-import asyncio, base64, json
+import asyncio, base64, json, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 pytest.importorskip('playwright.async_api')
@@ -1078,7 +1079,7 @@ def test_a_run_in_a_presentation_writes_no_file_and_streams_to_the_room(tmp_path
         await _to(pg, 5)
         await _run(pg, 'r11')
         await aud.wait_for_function(AUD_OUT, arg='Output is too long for the room screen.', timeout=60000)
-        out['big'] = [await aud.evaluate(AUD_OUT, 'BOLD-OUT'), await aud.evaluate('() => window.hit'), await pg.evaluate(PRES_OUT, 'Output is too long for the room screen.'),
+        out['big'] = [await _framed(aud, '/present/frame/', 'BOLD-OUT'), await aud.evaluate('() => window.hit'), await pg.evaluate(PRES_OUT, 'Output is too long for the room screen.'),
                       await aud.evaluate("() => document.querySelector('.lee-stage > .lee-slide .lee-out').textContent.length")]
         await pg.wait_for_timeout(1500)
         out['disk'], out['pref'], out['saves'] = _disk(deck, empty), await pg.evaluate('() => lee.filePrefs.autoSave'), list(saves)
@@ -1092,7 +1093,81 @@ def test_a_run_in_a_presentation_writes_no_file_and_streams_to_the_room(tmp_path
     assert out['disk'] == out['before'], 'no Run, autosave or audience window wrote the notebook or the placeholder'
     assert out['saves'] == [] and out['pref'] == 'afterDelay', (out['saves'], out['pref'])
     bold, hit, clipped, n = out['big']
-    assert bold is True and hit is None and clipped is True and n < 70000, ('a script in output never runs, and long output is clipped on both screens', out['big'])
+    assert bold[:3] == [True, 1, 'null'] and bold[4] is False and hit is None and clipped is True and n < 70000, ('a script in output runs only in its sandboxed frame, and long output is clipped on both screens', out['big'])
+
+#: `self.origin` is the document's origin, 'null' in the sandbox; `location.origin` is only the URL's
+FRAMED = '''s => [document.body.textContent.includes(s), window.hit ?? null, self.origin, document.getElementById('n')?.textContent ?? null,
+  (() => { try { return !!parent.document; } catch { return false; } })()]'''
+
+async def _framed(pg, part, s, t=30):
+    "`[shows s, window.hit, origin, #n, reads parent]` of the first frame of `pg` whose URL holds `part` and whose page shows `s`; None if none does in `t` seconds."
+    for _ in range(t*4):
+        for f in pg.frames:
+            if part not in f.url: continue
+            try: r = await f.evaluate(FRAMED, s)
+            except Exception: continue
+            if r[0]: return r
+        await asyncio.sleep(.25)
+
+class _App(BaseHTTPRequestHandler):
+    def do_GET(self):
+        b = b'<!doctype html><p>APP-PAGE</p>'
+        self.send_response(200); self.send_header('Content-Type', 'text/html'); self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
+    def log_message(self, *a): pass
+
+def _html(s): return {'output_type': 'display_data', 'metadata': {}, 'data': {'text/html': s, 'text/plain': 'PLAIN'}}
+LIVE = '<b>LIVE-BOLD</b><script>window.hit = 1; document.body.insertAdjacentHTML("beforeend", "<i id=n>" + Math.random() + "</i><div style=height:300px></div>")</script>'
+PRES_FRAME = "() => document.querySelector('.lee-present .lee-slide:not(.lee-measure) .lee-out .lee-slide-zoom')?.style.height"
+AUD_FRAME = "() => document.querySelector('.lee-stage > .lee-slide .lee-out .lee-slide-zoom')?.style.height"
+#: `[slide scale, zoom the page confirmed, box height, frame height, frame transform]` of the presenter's live frame.
+ZOOMED = '''() => { const f = document.querySelector('.lee-present .lee-slide:not(.lee-measure) .lee-out .lee-slide-zoom > iframe.lee-slide-frame');
+  return f && [parseFloat(getComputedStyle(f).getPropertyValue('--slide-scale')), f._k ?? null, parseFloat(f.parentElement.style.height), parseFloat(f.style.height), f.style.transform]; }'''
+
+def test_html_that_runs_and_a_local_app_draw_in_frames_on_both_screens(tmp_path):
+    "A saved output that runs draws in a sandboxed frame on both screens, takes its page's height and keeps its page across steps; a local web app draws in its own frame."
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), _App); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    cells = [md('# Live', 'slide', 'l0'), code('x', '-', 'l1', [_html(LIVE)]), md('LATER-STEP', 'fragment', 'l2'),
+             md('# App', 'slide', 'l3'), code('y', '-', 'l4', [_html(f'<iframe src="http://127.0.0.1:{port}/" height="200"></iframe>')])]
+    _nb(tmp_path/'deck.ipynb', cells)
+    async def go(pg):
+        out, reqs = {}, []
+        pg.context.on('request', lambda r: reqs.append(r.url) if '/present/frame/' in r.url else None)
+        await _open(pg, tmp_path/'deck.ipynb', len(cells))
+        await _start(pg)
+        aud = await _audience(pg, 'Live')
+        out['pres'], out['aud'] = await _framed(pg, '/present/frame/', 'LIVE-BOLD'), await _framed(aud, '/present/frame/', 'LIVE-BOLD')
+        await pg.wait_for_function(f'() => parseFloat(({PRES_FRAME})()) > 300')
+        await aud.wait_for_function(f'() => parseFloat(({AUD_FRAME})()) > 300')
+        out['hit'] = [await pg.evaluate('() => window.hit ?? null'), await aud.evaluate('() => window.hit ?? null')]
+        out['reqs'] = len(reqs)
+        await pg.evaluate('() => lee.present.root.focus()'); await pg.keyboard.press('ArrowRight')
+        await pg.wait_for_function(f'() => JSON.stringify(({AT})()) === "[0,1]"')
+        await aud.wait_for_function("() => !document.querySelector('.lee-stage > .lee-slide .lee-block.lee-frag-hidden')")
+        out['step'] = [await pg.evaluate(AT), await _framed(pg, '/present/frame/', 'LIVE-BOLD'), await _framed(aud, '/present/frame/', 'LIVE-BOLD'), len(reqs)]
+        before = await pg.evaluate(ZOOMED)
+        await pg.set_viewport_size({'width': 2560, 'height': 1600})
+        await pg.wait_for_function(f'() => {{ const r = ({ZOOMED})(); return r && r[0] > 1 && r[1] === r[0]; }}')
+        after = await pg.evaluate(ZOOMED)
+        zoom = [await f.evaluate('() => document.documentElement.style.zoom') for f in pg.frames if '/present/frame/' in f.url]
+        out['zoom'] = [before, after, zoom, len(reqs)]
+        await _to(pg, 1)
+        out['app'] = [await _framed(pg, f'127.0.0.1:{port}', 'APP-PAGE'), await _framed(aud, f'127.0.0.1:{port}', 'APP-PAGE'),
+                      await pg.evaluate("() => document.querySelector('.lee-present .lee-slide:not(.lee-measure) iframe.lee-slide-frame')?.getAttribute('sandbox')")]
+        return out
+    try: out = asyncio.run(_real_page(go, tmp_path))
+    finally: srv.shutdown()
+    pres, aud = out['pres'], out['aud']
+    assert pres and aud and pres[1:3] == aud[1:3] == [1, 'null'] and pres[4] is aud[4] is False and out['hit'] == [None, None], out
+    assert out['reqs'] == 2, ('one frame request for each screen, and none from the measure pass', out['reqs'])
+    (at, p2, a2, n2) = out['step']
+    assert at == [0, 1] and p2[3] == pres[3] and a2[3] == aud[3] and n2 == 2, ('a step keeps each frame and its page', out['step'])
+    before, after, zoom, n3 = out['zoom']
+    k = after[0]
+    assert after[1] == k and [float(z) for z in zoom] == [k] and abs(after[2] - before[2]) <= 1 and abs(after[3] - after[2] * k) < 1 and n3 == 2, ('a larger slide zooms the frame page by its scale, keeps the box and loads nothing again', out['zoom'])
+    assert after[4].startswith('scale(') and abs(float(after[4][6:-1]) - 1 / k) < 1e-6, ('the frame shrinks back by the same scale', after)
+    papp, aapp, sandbox = out['app']
+    assert papp and aapp and papp[2] == aapp[2] == f'http://127.0.0.1:{port}' and sandbox == 'allow-scripts allow-same-origin allow-forms allow-popups', out['app']
 
 def test_a_zero_byte_notebook_runs_in_a_presentation_and_stays_zero_bytes(tmp_path):
     "Run in a show does not make a zero-byte notebook, or any other placeholder, into valid JSON."
