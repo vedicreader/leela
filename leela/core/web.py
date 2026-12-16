@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio, json
+import asyncio, json, threading
 from contextlib import suppress
 from pathlib import Path
 
@@ -148,6 +148,16 @@ def sse(event, data):
 def off_loop(fn, *a, **kw):
     "Run blocking research, indexing and model work on fastcore's worker thread."
     return fn(*a, **kw)
+
+class Newest:
+    "One call at a time; a skippable call overtaken by a later ticket returns None without running."
+    def __init__(self): self.n, self.lock = 0, threading.Lock()
+    def ticket(self):
+        self.n += 1
+        return self.n
+    # A thread lock: the call runs on a worker thread, which a cancelled request does not stop.
+    def run(self, n, fn, skippable=True):
+        with self.lock: return None if skippable and n != self.n else fn()
 
 async def unless_gone(req, coro, every=.25):
     "`coro`'s result, or None once the client behind `req` hangs up; either way `coro` does not outlive the request."

@@ -119,6 +119,7 @@ DEFAULTS = L(
     Key('git_ignore',       '',              'files',  'add selected path to .gitignore'),
     Key('complete',         'alt+/ ctrl+space', 'global', 'complete',         'toast'),
     Key('ai_complete',      'alt+shift+space', 'global', 'ai completion',     'toast'),
+    Key('toggle_inline_suggest', '',         'global', 'toggle AI suggestions as you type'),
     Key('show_docs',        'alt+shift+h',   'global', 'docs for symbol',     'toast'),
     Key('ask_ai',           'alt+q',       'global', 'ask AI about the selection'),
     Key('summarise',        '',       'global', 'summarise the selection'),

@@ -34,3 +34,21 @@ def test_a_workspace_save_keeps_the_repo_file_and_writes_no_user_only_key(tmp_pa
     on_disk = json.loads((tmp_path/'proj'/'.leela'/'settings.json').read_text())
     assert on_disk['agent'] == {'configFolder': '/tmp/elsewhere', 'calm': False}, 'the save neither drops nor sets it'
     assert on_disk['terminal'] == BAD['terminal']
+
+def test_a_repo_cannot_turn_on_suggestions_as_you_type(tmp_path):
+    "Each pause in typing sends code to the completion model, so a cloned project's file may not switch it on."
+    s = _repo(tmp_path, {'editor': {'inlineSuggest': True, 'inlineSuggestDelay': 300},
+                         'languages': {'python': {'editor': {'inlineSuggest': True}}}})
+    assert s.effective()['editor']['inlineSuggest'] is False and s.effective('python')['editor']['inlineSuggest'] is False
+    assert s.effective()['editor']['inlineSuggestDelay'] == 300, 'the delay is not user-only'
+    assert s.describe()['ignored'] == ['editor.inlineSuggest']
+    s.save('workspace', 'editor', {'inlineSuggest': True})
+    assert s.effective()['editor']['inlineSuggest'] is False
+    s.save('user', 'editor', {'inlineSuggest': True})
+    assert s.effective('python')['editor']['inlineSuggest'] is True
+
+def test_suggestions_as_you_type_are_off_by_default_and_the_delay_is_bounded(tmp_path):
+    import pytest
+    s = Settings(tmp_path, user_path=tmp_path/'user.json')
+    assert s.effective()['editor']['inlineSuggest'] is False and s.effective()['editor']['inlineSuggestDelay'] == 600
+    with pytest.raises(ValueError): s.save('user', 'editor', {'inlineSuggestDelay': 50})

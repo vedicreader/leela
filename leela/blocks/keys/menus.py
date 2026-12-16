@@ -91,7 +91,7 @@ BAR = (
                   Std('Cut', 'cut:', 'x'), Std('Copy', 'copy:', 'c'), Std('Paste', 'paste:', 'v'),
                   Std('Select All', 'selectAll:', 'a'), S(),
                   S('find_in_file'), S('code_search'), S('replace_workspace'), S(),
-                  S('comment'), S('format_doc'), S('complete'), S('ai_complete'), S(),
+                  S('comment'), S('format_doc'), S('complete'), S('ai_complete'), S('toggle_inline_suggest'), S(),
                   S('rename_symbol'), S('extract_variable'), S('extract_method'),
                   S('extract_constant'), S('inline_variable'), S('move_symbol'))),
     ('View',    L(S('toggle_left'), S('toggle_right'), S('toggle_bottom'), S(),
