@@ -35,7 +35,7 @@ from .core.web import asset as _asset
 from .core.web import diff_payload as _diff
 from .core.web import fail as _fail
 from .blocks.runtime.kernels import NoVenv
-from .core.web import off_loop as _off_loop
+from .core.web import off_loop as _off_loop, Newest
 from .core.web import Assets, IDE_BUNDLES, JsonBody, board_routes, board_url, hand_routes, hand_url, listen_routes, static_dirs, three_routes
 from .core.text import did_you_mean
 from .core.text import MD_HIGHLIGHT, clean_html, md_block_diff, md_blocks, md_change_kinds
@@ -1195,10 +1195,12 @@ def ide_app(ws: Workspace, gate: TerminalGate = None, workspace_catalog=None):
         c = ws.completer
         b = await _off_loop(c.a._be_or_none, 'completion')
         return {'ok': b is not None, 'model': b.spec.name if b else '', 'note': c.a.note}
+    ghosts = Newest()
     @rt('/complete/ai')
     async def ai_complete_route(req):
-        "One inline suggestion from the local model, for what belongs at the cursor."
+        "One inline suggestion for what belongs at the cursor. An `auto` ask that a later ask overtook is `stale`."
         d = await req.json()
+        auto, n = bool(d.get('auto')), ghosts.ticket()
         c = ws.completer
         context = ''
         # The notebook and cell the request names; the server's active tab can be another window's.
@@ -1209,13 +1211,18 @@ def ide_app(ws: Workspace, gate: TerminalGate = None, workspace_catalog=None):
             # Cells above, nearest last, then cells below: what was defined before the cursor matters most.
             rows = [x for x in [*nb.cells[i+1:], *nb.cells[:i]] if x.cell_type == 'code' and x.source.strip()]
             context = '\n\n'.join(x.source for x in rows)[-6000:]
-        code,at=d.get('code',''),int(d.get('pos',0))
-        graph=await _off_loop(ws.search.completion_patches,code,at)
-        patches='\n'.join(f"{x['type']}.{x['name']}: {x['doc']}" for x in graph.get('details',[]))
-        context='\n\n'.join(x for x in (context,patches) if x)
-        text = await _off_loop(c.complete,code,at,d.get('lang') or 'python',context)
-        return {'text':text,'note':c.note,'ready':c.ready,'model':c.a.routing.name_for('completion'),
-                'graph_methods':len(graph.get('details',[]))}
+        code,at,lang=d.get('code',''),int(d.get('pos',0)),d.get('lang') or 'python'
+        def ask():
+            # An auto ask never queues behind the agent's turn: the next pause asks again.
+            if auto and getattr(c.a._be_or_none('completion'), 'busy', False):
+                return {'text': '', 'note': 'model busy -- it is mid-turn', 'busy': True}
+            graph=ws.search.completion_patches(code,at)
+            patches='\n'.join(f"{x['type']}.{x['name']}: {x['doc']}" for x in graph.get('details',[]))
+            text=c.complete(code,at,lang,'\n\n'.join(x for x in (context,patches) if x))
+            return {'text':text,'note':c.note,'graph_methods':len(graph.get('details',[]))}
+        out = None if auto and await req.is_disconnected() else await _off_loop(ghosts.run, n, ask, auto)
+        if out is None: return {'text': '', 'note': 'a newer suggestion was asked for', 'stale': True}
+        return {**out, 'ready':c.ready, 'model':c.a.routing.name_for('completion')}
     @rt('/complete/selection')
     async def selection_help(req):
         "One throwaway AI response for selected editor text; never edits until the browser accepts it."

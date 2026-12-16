@@ -56,7 +56,7 @@ FEATURES = (
     ('Opening a project without a command line', ('open_folder', 'add_root', 'Open With > Leela in Finder'),
      'Open a folder or file from the welcome screen, the folder chooser or the Dock. Leela remembers open folders.'),
     ('Project settings', ('settings', '`.leela/settings.json`'),
-     '`.leela/settings.json` in the project folder overrides the user settings file, key by key. Save to in Settings picks the file for a change.'),
+     'Save to in Settings picks the file for a change.'),
     ('The venv notice', ('Set up .venv in the notice above the editor',),
      'A Python project with no environment runs no code until you choose. Set up .venv makes it with uv, with only the kernel support. Choose interpreter… opens the kernel picker. Not now hides the notice.'),
     ('Updates', ('check_updates', 'setup_models'),

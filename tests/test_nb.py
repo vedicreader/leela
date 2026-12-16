@@ -589,3 +589,45 @@ def test_ai_completion_takes_context_from_the_notebook_and_cell_it_names(tmp_pat
         ws.docstore.doc_for(next(t for t in ws.tabs if t.path == str(a)))[2].source = 'from_a = 1'
         r = client.post('/complete/ai', json={'code': 'x', 'pos': 1, 'path': str(a), 'id': 'x'}).json()
     assert r['text'] == 'z' and 'from_a = 1' in seen[0] and '\nx\n' not in f'\n{seen[0]}\n', seen
+
+def test_newest_runs_one_call_at_a_time_and_skips_an_overtaken_one():
+    from leela.core.web import Newest
+    g, ran = Newest(), []
+    a, b = g.ticket(), g.ticket()
+    assert g.run(a, lambda: ran.append('a')) is None and ran == [], 'overtaken, so never run'
+    assert g.run(a, lambda: ran.append('a') or 'a', skippable=False) == 'a', 'a manual ask always runs'
+    assert g.run(b, lambda: 'b') == 'b'
+
+def test_an_ask_as_you_type_that_a_later_ask_overtook_never_reaches_the_model(tmp_path):
+    "Typing asks after each pause, and a slow model answered every one of them in turn, the newest last."
+    import threading, time
+    a, b, ws = _two(tmp_path)
+    gate, calls = threading.Event(), []
+    def complete(code, at, lang, context):
+        calls.append(code)
+        if code == 'first': gate.wait(10)
+        return code + '!'
+    ws.completer.complete = complete
+    ask = lambda client, code, out: out.append(client.post('/complete/ai', json={'code': code, 'pos': len(code), 'path': str(a), 'auto': True}).json())
+    with TestClient(ide_app(ws)) as client:
+        client.get('/tab/state', params={'path': str(a)})
+        first, second, third = [], [], []
+        t1 = threading.Thread(target=ask, args=(client, 'first', first)); t1.start()
+        while not calls: time.sleep(.01)
+        t2 = threading.Thread(target=ask, args=(client, 'second', second)); t2.start(); time.sleep(.3)
+        t3 = threading.Thread(target=ask, args=(client, 'third', third)); t3.start(); time.sleep(.3)
+        gate.set()
+        for t in (t1, t2, t3): t.join(15)
+    assert first[0]['text'] == 'first!' and third[0]['text'] == 'third!'
+    assert second[0]['stale'] and second[0]['text'] == '' and calls == ['first', 'third'], (second, calls)
+
+def test_an_ask_as_you_type_waits_out_the_agents_turn(tmp_path):
+    "The completion model mid-turn answered every pause with an error; an auto ask now says busy and asks nothing."
+    a, b, ws = _two(tmp_path)
+    calls = []
+    ws.completer.complete = lambda *a: calls.append(a) or 'z'
+    ws.completer.a._be_or_none = lambda job: type('B', (), {'busy': True})()
+    with TestClient(ide_app(ws)) as client:
+        r = client.post('/complete/ai', json={'code': 'x', 'pos': 1, 'auto': True}).json()
+        m = client.post('/complete/ai', json={'code': 'x', 'pos': 1}).json()
+    assert r['busy'] and r['text'] == '' and m['text'] == 'z' and len(calls) == 1, (r, m)

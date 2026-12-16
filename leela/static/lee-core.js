@@ -72,7 +72,8 @@ const EDITOR_DEFAULTS = {fontFamily: 'JetBrains Mono', fontSize: 13, lineHeight:
   lineNumbers: 'absolute', renderWhitespace: 'selection', indentGuides: true,
   highlightSelection: true, methodSeparators: false, cursorStyle: 'line',
   cursorBlinking: 'blink', scrollPastEnd: false, smoothScrolling: true, scrollMargin: 3,
-  folding: true, quickSuggestions: true, parameterHints: true, inlayHints: true};
+  folding: true, quickSuggestions: true, parameterHints: true, inlayHints: true,
+  inlineSuggest: false, inlineSuggestDelay: 600};
 function readEditorPrefs() {
   try {
     const old = JSON.parse(localStorage.getItem('lee-editor-settings') || '{}');
@@ -144,6 +145,7 @@ async function prefAdopt(section, key, legacyKey, parse = v => v) {
   await prefSet(section, key, parse(old));
 }
 async function loadSettings(language = '') {
+  lee.settingsLanguage = language;
   try {
     const d = await api('/settings?language=' + encodeURIComponent(language));
     lee.settingsMeta = d; lee.filePrefs = d.effective.files || {};
@@ -173,8 +175,13 @@ function quietTyping(view) {
   catch (_) { /* a view torn down before it was ever drawn */ }
   return view;
 }
+//: An editor that completes from the kernel is code, and a pause in its typing may ask for ghost text.
 function createEditor(el, opts = {}) {
-  return quietTyping(LeeCM.create(el, {...opts, settings: {...lee.editorPrefs, ...(opts.settings||{})}}));
+  let view;
+  const code = !!opts.completeUrl, onChange = code ? doc => { opts.onChange?.(doc); ghostTyped(view); } : opts.onChange;
+  view = quietTyping(LeeCM.create(el, {...opts, onChange, settings: {...lee.editorPrefs, ...(opts.settings||{})}}));
+  if (code) ghostWatch(view, opts.lang);
+  return view;
 }
 // A merge is two editors, and the writable one is `b`. Both, so a selection copied out of the
 // read-only side is the bytes on disk and not the system's idea of them.
@@ -929,8 +936,8 @@ async function api(url, opts, retried) {
   err.body = body;     // a screen that offers something for a `kind` reads it here
   throw err;
 }
-const post = (url, data) => api(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
-                                      body: JSON.stringify(data || {})});
+const post = (url, data, signal = null) => api(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                     body: JSON.stringify(data || {}), signal});
 
 /* `idle` is the most milliseconds the stream may send nothing, keep-alive comments included,
    before it is given up with an error whose `stalled` is true. An error whose `unsent` is true
@@ -1425,6 +1432,7 @@ const ACTIONS = {
   cell_comment: () => toggleComment(),
   complete:     () => kernelComplete(),
   ai_complete:  () => aiComplete(),
+  toggle_inline_suggest: () => toggleInlineSuggest(),
   ask_ai:       () => askSelection('[data-ask]'),
   summarise:    () => askSelection('[data-summary]'),
   show_docs:    () => showDocs(),
@@ -6816,7 +6824,7 @@ function kernelComplete() {
 
 /* Two completions, two different questions. alt+/ asks the kernel what names exist, which is
  * instant and right by construction. This asks the model what should come next, which costs a
- * forward pass, so it is never fired by typing and stays ghost text until tab accepts it. */
+ * forward pass, so typing fires it only with `editor.inlineSuggest` on, and it stays ghost text until tab accepts it. */
 function closeSelectionHelp() { $('.lee-selection-tools')?.remove(); }
 function selectionEditor() {
   if (!['editor', 'exec'].includes(lee.scope)) return null;
@@ -7009,25 +7017,90 @@ const cellIdOf = v => lee.kind === 'notebook' ? (lee.cells.find(c => lee.editors
 
 /* One suggestion at a time. The answer becomes a ghost only in the editor it was asked from, still on screen and
    still holding the text it was asked about: a cheap model answers slowly, and a stale ghost inserts the wrong code. */
+const ghostLang = v => v._leeLang || curLang();
+const ghostPath = v => v === lee.editors.get('secondary') ? (lee.secondaryPath || lee.tabKey) : lee.tabKey;
+async function askGhost(v, auto = false, signal = null) {
+  const pos = LeeCM.cursor(v), code = LeeCM.getDoc(v), key = lee.tabKey;
+  const d = await post('/complete/ai', {code, pos: pyOffset(code, pos), lang: ghostLang(v), path: ghostPath(v), id: cellIdOf(v), auto}, signal);
+  if (!d.text) return d;
+  if (lee.tabKey !== key || curEditor() !== v || !v.dom?.isConnected) return {...d, dropped: 'suggestion dropped: the editor changed'};
+  if (LeeCM.cursor(v) !== pos || LeeCM.getDoc(v) !== code) return {...d, dropped: 'suggestion dropped: you typed while the model was thinking'};
+  // The kernel's list can open while the model thinks, and Tab is the list's then.
+  if (auto && (!v.hasFocus || LeeCM.holdsEscape(v))) return {...d, dropped: 'suggestion dropped: the editor is busy'};
+  if (!auto) LeeCM.focus(v);
+  LeeCM.setGhost(v, d.text);
+  return d;
+}
 async function aiComplete() {
   const v = curEditor();
   if (!v) return status('put the cursor in some code first', 'err');
   if (LeeCM.ghost(v)) { LeeCM.acceptGhost(v); return status('accepted', 'ok'); }
   if (lee.completing) return status('a suggestion is already on its way', 'err');
-  const pos = LeeCM.cursor(v), code = LeeCM.getDoc(v), key = lee.tabKey;
+  ghostCancel();
   lee.completing = true;
   status('checking Kosha graph, then asking the completion model…');
   let d;
-  try { d = await post('/complete/ai', {code, pos: pyOffset(code, pos), lang: curLang(), path: key, id: cellIdOf(v)}); }
+  try { d = await askGhost(v); }
   catch (e) { return status(e.message || String(e), 'err'); }
   finally { lee.completing = false; }
+  if (d.dropped) return status(d.dropped, 'err');
   if (!d.text) return status(d.note || 'no suggestion', 'err');
-  if (lee.tabKey !== key || curEditor() !== v || !v.dom?.isConnected) return status('suggestion dropped: the editor changed', 'err');
-  if (LeeCM.cursor(v) !== pos || LeeCM.getDoc(v) !== code) return status('suggestion dropped: you typed while the model was thinking', 'err');
-  LeeCM.focus(v);
-  LeeCM.setGhost(v, d.text);
   const graph = d.graph_methods ? ` · ${d.graph_methods} Kosha graph method(s)` : '';
   status(`suggestion ready from ${d.model || 'the completion model'}${graph} · tab accepts · esc dismisses`, 'ok');
+}
+
+/* `editor.inlineSuggest`: the same ask after a pause in typing. A key press marks the editor typed, and only
+   a change that follows one starts the wait, so a load, a sync or an undo asks nothing. */
+const ghostAuto = {ctl: null, timer: 0, said: '', quiet: 0};
+const NO_GHOST_LANGS = new Set(['', 'markdown', 'text', 'plaintext']);
+function ghostCancel() { clearTimeout(ghostAuto.timer); ghostAuto.ctl?.abort(); ghostAuto.ctl = null; }
+function ghostWatch(v, lang) {
+  v._leeLang = lang || '';
+  v.contentDOM.addEventListener('keydown', e => {
+    if (!e.isComposing && ((e.key.length === 1 && !e.ctrlKey && !e.metaKey) || e.key === 'Enter')) v._leeTyped = Date.now();
+  });
+  v.contentDOM.addEventListener('compositionend', () => { v._leeTyped = Date.now(); });
+  v.contentDOM.addEventListener('blur', ghostCancel);
+}
+//: The caret alone, with nothing after it on its line but closers, and code on its line or the line above.
+function ghostSpot(v) {
+  const s = v.state, sel = s.selection, h = sel.main.head, ln = s.doc.lineAt(h);
+  if (sel.ranges.length > 1 || !sel.main.empty || s.readOnly) return false;
+  if (!/^[\s)\]}'"`:,;]*$/.test(ln.text.slice(h - ln.from))) return false;
+  return !!ln.text.slice(0, h - ln.from).trim() || (ln.number > 1 && !!s.doc.line(ln.number - 1).text.trim());
+}
+function ghostWanted(v) {
+  return !!lee.editorPrefs.inlineSuggest && !lee.observer && !lee.present && !lee.completing && Date.now() > ghostAuto.quiet &&
+    v === curEditor() && v.hasFocus && !!v.dom?.isConnected && !NO_GHOST_LANGS.has(ghostLang(v)) &&
+    !LeeCM.holdsEscape(v) && ghostSpot(v);
+}
+function ghostTyped(v) {
+  if (!v || Date.now() - (v._leeTyped || 0) > 400) return;
+  ghostCancel();
+  if (lee.editorPrefs.inlineSuggest) ghostAuto.timer = setTimeout(() => ghostAsk(v), Math.max(150, +lee.editorPrefs.inlineSuggestDelay || 600));
+}
+function ghostSay(note) { if (note && note !== ghostAuto.said) status(`AI suggestions: ${ghostAuto.said = note}`, 'err'); }
+async function ghostAsk(v) {
+  if (!ghostWanted(v)) return;
+  const ctl = ghostAuto.ctl = new AbortController();
+  let d;
+  try { d = await askGhost(v, true, ctl.signal); }
+  catch (e) { if (e.name !== 'AbortError') ghostSay(e.message || String(e)); return; }
+  finally { if (ghostAuto.ctl === ctl) ghostAuto.ctl = null; }
+  // The agent's turn holds the model: wait it out rather than ask after every pause.
+  if (d.busy) ghostAuto.quiet = Date.now() + 5000;
+  else if (d.ready === false) ghostSay(d.note);
+}
+async function toggleInlineSuggest() {
+  if (lee.observer) return status('settings cannot change in this window', 'err');
+  const on = !lee.editorPrefs.inlineSuggest;
+  ghostCancel();
+  if (!on) for (const v of lee.editors.values()) LeeCM.clearGhost(v);
+  await prefSet('editor', 'inlineSuggest', on);
+  await loadSettings(lee.settingsLanguage || '');
+  ghostAuto.said = '';
+  if (!!lee.editorPrefs.inlineSuggest !== on) return status(`AI suggestions as you type stay ${on ? 'off' : 'on'}: a language block in your settings decides`, 'err');
+  status(`AI suggestions as you type ${on ? 'on · tab accepts · esc dismisses' : 'off'}`, 'ok');
 }
 
 async function showDocs() {

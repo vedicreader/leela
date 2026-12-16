@@ -72,7 +72,8 @@ const EDITOR_DEFAULTS = {fontFamily: 'JetBrains Mono', fontSize: 13, lineHeight:
   lineNumbers: 'absolute', renderWhitespace: 'selection', indentGuides: true,
   highlightSelection: true, methodSeparators: false, cursorStyle: 'line',
   cursorBlinking: 'blink', scrollPastEnd: false, smoothScrolling: true, scrollMargin: 3,
-  folding: true, quickSuggestions: true, parameterHints: true, inlayHints: true};
+  folding: true, quickSuggestions: true, parameterHints: true, inlayHints: true,
+  inlineSuggest: false, inlineSuggestDelay: 600};
 function readEditorPrefs() {
   try {
     const old = JSON.parse(localStorage.getItem('lee-editor-settings') || '{}');
@@ -144,6 +145,7 @@ async function prefAdopt(section, key, legacyKey, parse = v => v) {
   await prefSet(section, key, parse(old));
 }
 async function loadSettings(language = '') {
+  lee.settingsLanguage = language;
   try {
     const d = await api('/settings?language=' + encodeURIComponent(language));
     lee.settingsMeta = d; lee.filePrefs = d.effective.files || {};
@@ -173,8 +175,13 @@ function quietTyping(view) {
   catch (_) { /* a view torn down before it was ever drawn */ }
   return view;
 }
+//: An editor that completes from the kernel is code, and a pause in its typing may ask for ghost text.
 function createEditor(el, opts = {}) {
-  return quietTyping(LeeCM.create(el, {...opts, settings: {...lee.editorPrefs, ...(opts.settings||{})}}));
+  let view;
+  const code = !!opts.completeUrl, onChange = code ? doc => { opts.onChange?.(doc); ghostTyped(view); } : opts.onChange;
+  view = quietTyping(LeeCM.create(el, {...opts, onChange, settings: {...lee.editorPrefs, ...(opts.settings||{})}}));
+  if (code) ghostWatch(view, opts.lang);
+  return view;
 }
 // A merge is two editors, and the writable one is `b`. Both, so a selection copied out of the
 // read-only side is the bytes on disk and not the system's idea of them.
@@ -929,8 +936,8 @@ async function api(url, opts, retried) {
   err.body = body;     // a screen that offers something for a `kind` reads it here
   throw err;
 }
-const post = (url, data) => api(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
-                                      body: JSON.stringify(data || {})});
+const post = (url, data, signal = null) => api(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                     body: JSON.stringify(data || {}), signal});
 
 /* `idle` is the most milliseconds the stream may send nothing, keep-alive comments included,
    before it is given up with an error whose `stalled` is true. An error whose `unsent` is true

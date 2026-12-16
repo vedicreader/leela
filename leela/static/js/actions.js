@@ -160,6 +160,7 @@ const ACTIONS = {
   cell_comment: () => toggleComment(),
   complete:     () => kernelComplete(),
   ai_complete:  () => aiComplete(),
+  toggle_inline_suggest: () => toggleInlineSuggest(),
   ask_ai:       () => askSelection('[data-ask]'),
   summarise:    () => askSelection('[data-summary]'),
   show_docs:    () => showDocs(),

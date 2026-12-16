@@ -34,6 +34,8 @@ DEFAULT_SETTINGS = {
         'cursorBlinking': 'blink', 'scrollPastEnd': False, 'smoothScrolling': True,
         'scrollMargin': 3, 'folding': True, 'quickSuggestions': True,
         'parameterHints': True, 'inlayHints': True,
+        # Ghost text from the completion model after a pause in typing. Off: each pause sends code to a model.
+        'inlineSuggest': False, 'inlineSuggestDelay': 600,
     },
     'files': {
         'autoSave': 'afterDelay', 'autoSaveDelay': 900, 'trimTrailingWhitespace': False,
@@ -115,6 +117,7 @@ _RANGES = {
     ('editor', 'fontSize'): (9, 28), ('editor', 'lineHeight'): (1, 2.4),
     ('editor', 'tabSize'): (1, 8), ('editor', 'lineLength'): (40, 240),
     ('editor', 'overviewThreshold'): (20, 5000), ('editor', 'scrollMargin'): (0, 20),
+    ('editor', 'inlineSuggestDelay'): (150, 5000),
     ('files', 'autoSaveDelay'): (100, 60000),
     # The weights, found by being numbers: the section also holds the telemetry switches and what
     # the dialog was last set to.
@@ -122,8 +125,9 @@ _RANGES = {
        if isinstance(v, (int, float)) and not isinstance(v, bool)},
 }
 
-#: Settings that choose a program or a folder that runs code. Only the user's own file sets them; a repo's value is ignored.
-USER_ONLY = {'terminal': None, 'agent': ('configFolder',)}
+#: Settings that choose a program or a folder that runs code, or send code to a model unasked.
+#: Only the user's own file sets them; a repo's value is ignored.
+USER_ONLY = {'terminal': None, 'agent': ('configFolder',), 'editor': ('inlineSuggest',)}
 def _user_only(section, key): return section in USER_ONLY and (USER_ONLY[section] is None or key in USER_ONLY[section])
 
 def _repo_safe(data):

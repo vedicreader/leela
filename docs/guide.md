@@ -85,6 +85,8 @@ Each notebook tab has its own kernel with a dhrishti inspector in it. kunda supe
 
 The turn runs on a local or a cloud model. Completions, summaries and sub-agents use the local model in both cases. Each call is a card. You can edit the call, read its dry-run diff, approve and run it, reject it with steering, retry it, or roll it back.
 
+Settings > Text editor > **Suggest code as you type** shows the completion model's suggestion as ghost text after a pause in typing. Tab accepts it and Esc dismisses it. It is off by default. Only your user settings can turn it on, because each pause sends the code around the caret to the model.
+
 The control in the agent pane sets how many cards stop for you:
 
 - **Guided** stops at writes and network calls.
