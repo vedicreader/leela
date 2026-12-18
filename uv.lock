@@ -5648,7 +5648,7 @@ wheels = [
 
 [[package]]
 name = "rishi"
-version = "0.1.71"
+version = "0.1.72"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aidialog" },
@@ -5659,9 +5659,9 @@ dependencies = [
     { name = "safepyrun" },
     { name = "uraiyadal" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b2/2a/845db30487f4b1650eb50d90cbdbcb6363bb39430ff25ebb05cd1a4bb866/rishi-0.1.71.tar.gz", hash = "sha256:5bdab3c04d57d00fd1c0598c0b29034b00586668f2b842c279731b3ed0f9c29e", size = 98441, upload-time = "2026-11-12T04:03:06.578Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d5/89/1994774e2582cc7400d31106ca99e147fe3957171371d48cfb94037de41c/rishi-0.1.72.tar.gz", hash = "sha256:3a197834129f0bb0105f4d578e091a385415dd74b5b2cb999cbd6ac9a90f1b60", size = 98948, upload-time = "2026-12-18T01:52:43.763Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7e/c6/2a3bc6c76f7fb74517f9e114ff80d878e56d4080b085b4c6a3662b7de9e1/rishi-0.1.71-py3-none-any.whl", hash = "sha256:dbd89ebcab798a67963c6f08f33da53b61707d24e2ce533eac3cff8a7eeadf6b", size = 107117, upload-time = "2026-11-12T04:03:04.728Z" },
+    { url = "https://files.pythonhosted.org/packages/33/f0/b4b21b38070a5d00aadf2306a94752ef5269c6d810d759b0c607e4cf80fb/rishi-0.1.72-py3-none-any.whl", hash = "sha256:a9b7eaa2f543d080267039dbdebecd27223b3f62745140c3bb2d46c4acb23542", size = 107630, upload-time = "2026-12-18T01:52:42.301Z" },
 ]
 
 [package.optional-dependencies]
