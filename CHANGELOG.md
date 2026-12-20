@@ -2,6 +2,17 @@
 
 <!-- do not remove -->
 
+## 1.2.11
+
+Code suggestions as you type, as ghost text from the completion model.
+
+- Turn on **Suggest code as you type** in Settings, Text editor, AI suggestions. It is off by default. Only your user settings can turn it on, not a project's settings file.
+- After a pause in typing, the completion model's suggestion shows as grey text after the caret. Tab accepts it. Esc dismisses it. "Pause before asking (ms)" sets the pause, from 150 to 5000.
+- The command "toggle AI suggestions as you type" turns it on and off. It has no default key.
+- When the kernel's completion list is open or still loading, the request waits. It goes to the model when the list closes or comes back empty. Esc on the list, a new key or leaving the editor ends the wait.
+- Leela drops a suggestion that arrives while the editor is busy, and says so in the status bar.
+- Copilot models that Copilot serves only on `/responses`, such as the GPT-5 family, now answer. Before, they failed with `unsupported_api_for_model`. This comes from rishi 0.1.72.
+
 ## 1.2.10
 
 Interactive HTML and local web apps draw on presentation slides, sharp at full screen.
