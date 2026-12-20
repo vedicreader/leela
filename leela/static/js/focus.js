@@ -262,6 +262,7 @@ function ghostWatch(v, lang) {
   v._leeLang = lang || '';
   v.contentDOM.addEventListener('keydown', e => {
     if (!e.isComposing && ((e.key.length === 1 && !e.ctrlKey && !e.metaKey) || e.key === 'Enter')) v._leeTyped = Date.now();
+    else if (e.key === 'Escape') clearTimeout(ghostAuto.timer);   // a list closed with Escape was dismissed, not answered
   });
   v.contentDOM.addEventListener('compositionend', () => { v._leeTyped = Date.now(); });
   v.contentDOM.addEventListener('blur', ghostCancel);
@@ -276,16 +277,19 @@ function ghostSpot(v) {
 function ghostWanted(v) {
   return !!lee.editorPrefs.inlineSuggest && !lee.observer && !lee.present && !lee.completing && Date.now() > ghostAuto.quiet &&
     v === curEditor() && v.hasFocus && !!v.dom?.isConnected && !NO_GHOST_LANGS.has(ghostLang(v)) &&
-    !LeeCM.holdsEscape(v) && ghostSpot(v);
+    !LeeCM.ghost(v) && !LeeCM.columnMode(v) && ghostSpot(v);
 }
 function ghostTyped(v) {
   if (!v || Date.now() - (v._leeTyped || 0) > 400) return;
   ghostCancel();
-  if (lee.editorPrefs.inlineSuggest) ghostAuto.timer = setTimeout(() => ghostAsk(v), Math.max(150, +lee.editorPrefs.inlineSuggestDelay || 600));
+  const at = {code: LeeCM.getDoc(v), until: Date.now() + 10000};
+  if (lee.editorPrefs.inlineSuggest) ghostAuto.timer = setTimeout(() => ghostAsk(v, at), Math.max(150, +lee.editorPrefs.inlineSuggestDelay || 600));
 }
 function ghostSay(note) { if (note && note !== ghostAuto.said) status(`AI suggestions: ${ghostAuto.said = note}`, 'err'); }
-async function ghostAsk(v) {
-  if (!ghostWanted(v)) return;
+//: The kernel's list owns Tab, so the ask waits for it to close or come back empty, on the text that was typed.
+async function ghostAsk(v, at) {
+  if (!ghostWanted(v) || LeeCM.getDoc(v) !== at.code) return;
+  if (LeeCM.holdsEscape(v)) { if (Date.now() < at.until) ghostAuto.timer = setTimeout(() => ghostAsk(v, at), 250); return; }
   const ctl = ghostAuto.ctl = new AbortController();
   let d;
   try { d = await askGhost(v, true, ctl.signal); }
@@ -294,6 +298,7 @@ async function ghostAsk(v) {
   // The agent's turn holds the model: wait it out rather than ask after every pause.
   if (d.busy) ghostAuto.quiet = Date.now() + 5000;
   else if (d.ready === false) ghostSay(d.note);
+  else if (d.dropped?.endsWith('busy')) status(`AI suggestions: ${d.dropped}`);
 }
 async function toggleInlineSuggest() {
   if (lee.observer) return status('settings cannot change in this window', 'err');

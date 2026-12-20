@@ -20,6 +20,8 @@ function view(text, lang = 'python') {
     state: {readOnly: false, doc, selection: {ranges: [0], main: {head: text.length, empty: true}}}};
   v.type = (ch, more = '') => { h.keydown({key: ch, ctrlKey: false, metaKey: false, isComposing: false});
     lines[lines.length - 1] += ch + more; v.state.selection.main.head = doc.toString().length; v.changed(doc.toString()); };
+  v.press = key => h.keydown({key, ctrlKey: false, metaKey: false, isComposing: false});
+  v.paste = s => { lines[lines.length - 1] += s; v.state.selection.main.head = doc.toString().length; v.changed(doc.toString()); };
   v.blur = () => h.blur(); v._lang = lang;
   return v;
 }
@@ -34,7 +36,7 @@ const ctx = {console, setTimeout, clearTimeout, AbortController, Date, Set, Prom
   loadSettings: async () => { ctx.lee.editorPrefs.inlineSuggest = ctx.saved[2]; },
   LeeCM: {cursor: v => v.state.selection.main.head, getDoc: v => v.state.doc.toString(), ghost: v => v.ghostText,
           setGhost: (v, t) => { v.ghostText = t; }, clearGhost: v => { v.ghostText = ''; }, acceptGhost: noop, focus: noop,
-          holdsEscape: v => !!v.ghostText || !!v.listOpen, startCompletion: noop}};
+          columnMode: v => !!v.column, holdsEscape: v => !!v.ghostText || !!v.listOpen || !!v.column, startCompletion: noop}};
 ctx.window = ctx; vm.createContext(ctx);
 vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), ctx);
 // What createEditor does for an editor that completes from the kernel.
@@ -47,7 +49,7 @@ const wait = () => sleep(260);
 def _run(body):
     node = shutil.which('node')
     if not node: pytest.skip('node is not installed')
-    script = HARNESS + '(async () => {\n' + body + '\n})().catch(e => { console.error(e.stack || e); process.exitCode = 1; });'
+    script = HARNESS + '(async () => {\n' + body + '\nctx.ghostCancel();\n})().catch(e => { console.error(e.stack || e); process.exitCode = 1; });'
     r = subprocess.run([node, '-e', script, str(ROOT/'leela/static/js/focus.js')], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
 
@@ -75,6 +77,7 @@ check(asks.length === 1, 'first ask');
 v.type('h'); check(asks[0].signal.aborted, 'the next keystroke aborts the ask');
 release(); await sleep(10);
 check(v.ghostText === '', 'stale answer not shown');
+check(!said.length, 'a drop the person caused by typing is silent');
 v.type('x'); v.blur(); await wait();
 check(asks.length === 2 || asks[asks.length - 1].signal.aborted, 'blur cancels');''')
 
@@ -84,7 +87,8 @@ let v = make('foo(bar)'); v.state.selection.main.head = 3; v.type = ch => { v.ch
 ctx.ghostWatch(v); v.contentDOM; // keydown mark then a change
 v._leeTyped = Date.now(); v.changed(); await wait(); check(asks.length === 0, 'asked mid-line before code');
 v = make('# Title\\nso', 'markdown'); v.type('m'); await wait(); check(asks.length === 0, 'asked in markdown');
-v = make('x = os.'); v.listOpen = true; v.type('p'); await wait(); check(asks.length === 0, 'asked with the list open');
+v = make('x = os.'); v.listOpen = true; v.type('p'); await wait(); check(asks.length === 0, 'asked with the list open'); ctx.ghostCancel();
+v = make('x = os.'); v.column = true; v.type('p'); await wait(); check(asks.length === 0, 'asked in column mode');
 v = make('x = os.'); v.state.selection.main.empty = false; v.type('p'); await wait(); check(asks.length === 0, 'asked with a selection');
 v = make('x = os.'); v.type('p', ')'); v.state.selection.main.head -= 1; await wait(); check(asks.length === 1, 'a closer after the caret still asks');''')
 
@@ -92,8 +96,32 @@ def test_an_answer_that_lands_on_an_open_list_or_moved_caret_is_dropped():
     _run('''ctx.lee.editorPrefs.inlineSuggest = true;
 let v = make('x = os.'); ctx.reply = async () => { v.listOpen = true; return {text: 'path', ready: true}; };
 v.type('p'); await wait(); check(v.ghostText === '', 'ghost over an open list would take its Tab');
+check(said.length === 1 && said[0] === 'AI suggestions: suggestion dropped: the editor is busy', 'a busy drop is said');
 v = make('x = os.'); ctx.reply = async () => { v.state.selection.main.head = 0; return {text: 'path', ready: true}; };
 v.type('p'); await wait(); check(v.ghostText === '', 'ghost after the caret moved');''')
+
+def test_a_pause_over_the_kernel_list_asks_once_the_list_closes():
+    _run('''ctx.lee.editorPrefs.inlineSuggest = true;
+const v = make('x = os.'); v.listOpen = true; v.type('p'); await wait();
+check(asks.length === 0, 'asked over the open list');
+v.listOpen = false; await sleep(400);
+check(asks.length === 1 && asks[0].body.code === 'x = os.p' && v.ghostText === 'x = 1', 'asks once the list closes');
+check(!said.length, 'the wait is silent');''')
+
+def test_the_wait_for_the_list_restarts_on_a_keystroke():
+    _run('''ctx.lee.editorPrefs.inlineSuggest = true;
+const v = make('x = os.'); v.listOpen = true; v.type('p'); await wait(); v.type('a'); await wait();
+v.listOpen = false; await sleep(400);
+check(asks.length === 1 && asks[0].body.code === 'x = os.pa', 'one ask, on the latest text');''')
+
+def test_the_wait_ends_on_escape_blur_or_text_changed_without_a_key():
+    _run('''ctx.lee.editorPrefs.inlineSuggest = true;
+let v = make('x = os.'); v.listOpen = true; v.type('p'); await wait(); v.press('Escape'); v.listOpen = false; await sleep(400);
+check(asks.length === 0, 'asked after Escape dismissed the list');
+v = make('x = os.'); v.listOpen = true; v.type('p'); await wait(); v.blur(); v.listOpen = false; await sleep(400);
+check(asks.length === 0, 'asked after blur');
+v = make('x = os.'); v.listOpen = true; v.type('p'); await sleep(500); v.paste('ath'); v.listOpen = false; await sleep(400);
+check(asks.length === 0, 'asked on text accepted from the list');''')
 
 def test_a_busy_model_quiets_auto_asks():
     _run('''ctx.lee.editorPrefs.inlineSuggest = true;
